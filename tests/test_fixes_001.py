@@ -163,3 +163,44 @@ def test_home_eyebrow_uses_the_product_name(qtbot):
     texts = [child.text() for child in home.findChildren(type(home._hero_title))]
     assert "ALL-IN-ONE PDF STUDIO" in texts
     assert "DOCUMENT WORKSPACE" not in texts
+
+
+def test_window_cannot_be_maximised(qtbot, tmp_path):
+    """The maximise button and any maximise request are removed."""
+    settings = Settings()
+    recent = RecentStore(tmp_path / "library.db", limit=8)
+    window = MainWindow(settings=settings, recent=recent)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(20)
+    try:
+        assert not hasattr(window, "act_maximize")
+        assert not hasattr(window.header, "maximize_btn")
+        assert not (window.windowFlags() & Qt.WindowMaximizeButtonHint)
+        assert not window.isMaximized()
+
+        window.showMaximized()
+        qtbot.wait(40)
+        assert not window.isMaximized()
+    finally:
+        window.hide()
+        recent.close()
+
+
+def test_header_has_no_help_button(qtbot, tmp_path):
+    """The book icon and its hover hint are gone from the header."""
+    settings = Settings()
+    recent = RecentStore(tmp_path / "library.db", limit=8)
+    window = MainWindow(settings=settings, recent=recent)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(20)
+    try:
+        assert not hasattr(window.header, "help_btn")
+        tooltips = [
+            button.toolTip() for button in window.header.findChildren(type(window.header.menu_btn))
+        ]
+        assert not any("shortcuts" in tip.lower() for tip in tooltips)
+    finally:
+        window.hide()
+        recent.close()

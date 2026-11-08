@@ -38,9 +38,7 @@ class HeaderBar(QFrame):
     themeRequested = Signal()
     menuRequested = Signal()
     settingsRequested = Signal()
-    helpRequested = Signal()
     minimizeRequested = Signal()
-    maximizeRequested = Signal()
     closeRequested = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -103,9 +101,6 @@ class HeaderBar(QFrame):
         settings = icon_button("settings", "Preferences", size=17, button_size=32)
         settings.clicked.connect(self.settingsRequested)
         layout.addWidget(settings)
-        help_btn = icon_button("book-open", "Keyboard shortcuts and help", size=17, button_size=32)
-        help_btn.clicked.connect(self.helpRequested)
-        layout.addWidget(help_btn)
         self.menu_btn = icon_button("ellipsis", "Application menu", size=17, button_size=32)
         self.menu_btn.clicked.connect(self.menuRequested)
         layout.addWidget(self.menu_btn)
@@ -120,19 +115,12 @@ class HeaderBar(QFrame):
         )
         self.minimize_btn.clicked.connect(self.minimizeRequested)
         layout.addWidget(self.minimize_btn)
-        self.maximize_btn = icon_button(
-            "maximize", "Maximize or restore window  (Ctrl+Shift+M)", size=15,
-            button_size=30, object_name="WindowControl",
-        )
-        self.maximize_btn.clicked.connect(self.maximizeRequested)
-        layout.addWidget(self.maximize_btn)
         self.close_btn = icon_button(
             "x", "Close window", size=15, button_size=30, object_name="WindowControl",
         )
         self.close_btn.clicked.connect(self.closeRequested)
         layout.addWidget(self.close_btn)
         self._settings_btn = settings
-        self._help_btn = help_btn
         self._window_sep = window_sep
 
     def refresh_theme(self) -> None:
@@ -143,10 +131,8 @@ class HeaderBar(QFrame):
             icons.icon("sun") if palette().is_dark else icons.icon("moon")
         )
         self._settings_btn.setIcon(icons.icon("settings"))
-        self._help_btn.setIcon(icons.icon("book-open"))
         self.menu_btn.setIcon(icons.icon("ellipsis"))
         self.minimize_btn.setIcon(icons.icon("minus"))
-        self.maximize_btn.setIcon(icons.icon("maximize"))
         self.close_btn.setIcon(icons.icon("x"))
         self._window_sep.setStyleSheet(f"background: {palette().border};")
 

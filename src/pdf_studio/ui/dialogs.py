@@ -2106,7 +2106,6 @@ class ShortcutsDialog(BaseDialog):
         ("File", "Ctrl+E", "Export to Word, Excel or PowerPoint"),
         ("File", "Ctrl+Shift+O", "Recover unsaved work"),
         ("Window", "Ctrl+M", "Minimize window"),
-        ("Window", "Ctrl+Shift+M", "Maximize or restore window"),
         ("Read", "Ctrl+F", "Find in document"),
         ("Read", "F3 / Shift+F3", "Next / previous match"),
         ("Read", "Ctrl++ / Ctrl+-", "Zoom in / out"),

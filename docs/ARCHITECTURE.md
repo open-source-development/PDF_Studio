@@ -84,7 +84,7 @@ PyMuPDF objects into the plain dataclasses in `core/types.py`.
 | `src/pdf_studio/ui/organize.py` | Virtualised page grid, selection, reorder, rotate, insert, extract, delete. |
 | `src/pdf_studio/ui/panels.py` | Thumbnails, bookmarks, comments, attachments, form fields, document properties. |
 | `src/pdf_studio/ui/dialogs.py` | Password, metadata, merge, images, import, split, protect, unlock, compression, signature, note, text, watermark, numbering, redaction, OCR, export, find/replace, recovery, settings, about, shortcuts. |
-| `src/pdf_studio/ui/chrome.py` | Header with in-app minimize/maximize/close controls, mode bar, contextual toolbar, status bar, page field. |
+| `src/pdf_studio/ui/chrome.py` | Header with in-app minimize/close controls, mode bar, contextual toolbar, status bar, page field. |
 | `src/pdf_studio/ui/home.py` | Start page, recents, pinned files, quick actions. |
 | `src/pdf_studio/ui/compare.py` | Side-by-side comparison dialog. |
 | `tests/` | Unit, service, UI-contract, and offscreen main-window tests. |
@@ -292,9 +292,11 @@ replacing an existing file.
 The shell consists of:
 
 - compact header with document identity, dirty indicator, search, theme,
-  overflow menu, and in-app minimize/maximize/close controls. The native
-  window-manager controls remain available; the in-app controls are a fallback
-  for compositors where the native maximize/restore button is unreliable;
+  preferences, overflow menu, and in-app minimize/close controls. The native
+  window-manager controls remain available. The window is deliberately not
+  maximisable: the maximise button is removed from the native title bar and
+  the in-app controls omit it, and a maximise request from the window manager
+  is undone in `MainWindow.changeEvent()`;
 - tab strip, shown when documents are open;
 - mode bar: Home, Read, Comment, Edit, Organize, Convert, Fill & Sign, Protect;
 - contextual toolbar whose contents come from the active mode and active tool;

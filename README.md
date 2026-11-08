@@ -22,6 +22,9 @@ finished documents; it is not a blank-page authoring tool, and it does not
 carry a word processor's font, style, or list formatting. Use a word processor
 for that, then import the result.
 
+The window opens at a size fitted to the screen and cannot be maximised, so the
+layout stays the same on every display.
+
 The application is developed and tested on Linux. Self-contained Linux `.deb`
 and Windows `.msi` installers are built from this tree: they include Python, Qt,
 PyMuPDF, ONNX Runtime and the RapidOCR models, so users do not install Python or
