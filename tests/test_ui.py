@@ -802,7 +802,9 @@ def test_main_window_exposes_working_window_controls(qtbot, tmp_path):
         assert window.minimumWidth() <= 900
         assert window.minimumHeight() <= 600
         assert window.act_minimize is not None
+        assert window.act_maximize is not None
         assert window.header.minimize_btn.isVisible()
+        assert window.header.maximize_btn.isVisible()
         assert window.header.close_btn.isVisible()
 
         window.resize(900, 600)
@@ -810,14 +812,24 @@ def test_main_window_exposes_working_window_controls(qtbot, tmp_path):
         assert window.width() >= 860
         assert window.height() >= 560
 
-        # The window cannot be maximised: no maximise action, no maximise
-        # button in the header, and a maximise request is undone.
-        assert not hasattr(window, "act_maximize")
-        assert not hasattr(window.header, "maximize_btn")
-        assert not (window.windowFlags() & Qt.WindowMaximizeButtonHint)
+        # The window is maximisable: the native title bar keeps its
+        # maximise button and the in-app button toggles the same state.
+        assert window.windowFlags() & Qt.WindowMaximizeButtonHint
 
         window.showMaximized()
         qtbot.wait(20)
+        assert window.isMaximized()
+
+        window.header.maximize_btn.click()
+        qtbot.wait(10)
+        assert not window.isMaximized()
+
+        window.header.maximize_btn.click()
+        qtbot.wait(10)
+        assert window.isMaximized()
+
+        window.toggle_maximized()
+        qtbot.wait(10)
         assert not window.isMaximized()
 
         window.header.minimize_btn.click()

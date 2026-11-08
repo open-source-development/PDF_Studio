@@ -22,8 +22,11 @@ finished documents; it is not a blank-page authoring tool, and it does not
 carry a word processor's font, style, or list formatting. Use a word processor
 for that, then import the result.
 
-The window opens at a size fitted to the screen and cannot be maximised, so the
-layout stays the same on every display.
+The window opens maximised so the workspace fills the screen. You can restore
+it with the native title-bar button, the in-app header button, or Ctrl+Shift+M.
+Maximising is a window control and is deliberately not offered from the
+overflow (`...`) menu, whose Help section holds only Keyboard shortcuts,
+Preferences, and About PDF Studio.
 
 The application is developed and tested on Linux. Self-contained Linux `.deb`
 and Windows `.msi` installers are built from this tree: they include Python, Qt,

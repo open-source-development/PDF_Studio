@@ -39,6 +39,7 @@ class HeaderBar(QFrame):
     menuRequested = Signal()
     settingsRequested = Signal()
     minimizeRequested = Signal()
+    maximizeRequested = Signal()
     closeRequested = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -115,6 +116,12 @@ class HeaderBar(QFrame):
         )
         self.minimize_btn.clicked.connect(self.minimizeRequested)
         layout.addWidget(self.minimize_btn)
+        self.maximize_btn = icon_button(
+            "maximize", "Maximize or restore window  (Ctrl+Shift+M)", size=15,
+            button_size=30, object_name="WindowControl",
+        )
+        self.maximize_btn.clicked.connect(self.maximizeRequested)
+        layout.addWidget(self.maximize_btn)
         self.close_btn = icon_button(
             "x", "Close window", size=15, button_size=30, object_name="WindowControl",
         )
@@ -133,6 +140,7 @@ class HeaderBar(QFrame):
         self._settings_btn.setIcon(icons.icon("settings"))
         self.menu_btn.setIcon(icons.icon("ellipsis"))
         self.minimize_btn.setIcon(icons.icon("minus"))
+        self.maximize_btn.setIcon(icons.icon("maximize"))
         self.close_btn.setIcon(icons.icon("x"))
         self._window_sep.setStyleSheet(f"background: {palette().border};")
 

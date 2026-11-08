@@ -12,7 +12,7 @@ These cover four defects:
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QMenu, QPushButton
 
 from pdf_studio.storage.recent import RecentStore
 from pdf_studio.storage.settings import Settings
@@ -165,8 +165,8 @@ def test_home_eyebrow_uses_the_product_name(qtbot):
     assert "DOCUMENT WORKSPACE" not in texts
 
 
-def test_window_cannot_be_maximised(qtbot, tmp_path):
-    """The maximise button and any maximise request are removed."""
+def test_window_can_be_maximised(qtbot, tmp_path):
+    """The window keeps its maximise control in the window chrome."""
     settings = Settings()
     recent = RecentStore(tmp_path / "library.db", limit=8)
     window = MainWindow(settings=settings, recent=recent)
@@ -174,14 +174,47 @@ def test_window_cannot_be_maximised(qtbot, tmp_path):
     window.show()
     qtbot.wait(20)
     try:
-        assert not hasattr(window, "act_maximize")
-        assert not hasattr(window.header, "maximize_btn")
-        assert not (window.windowFlags() & Qt.WindowMaximizeButtonHint)
-        assert not window.isMaximized()
+        assert window.act_maximize is not None
+        assert window.header.maximize_btn.isVisible()
+        assert window.windowFlags() & Qt.WindowMaximizeButtonHint
 
         window.showMaximized()
         qtbot.wait(40)
+        assert window.isMaximized()
+
+        window.toggle_maximized()
+        qtbot.wait(20)
         assert not window.isMaximized()
+    finally:
+        window.hide()
+        recent.close()
+
+
+def test_overflow_menu_does_not_offer_maximising(qtbot, tmp_path):
+    """The ``...`` menu (and its Help section) has no maximise entry."""
+    settings = Settings()
+    recent = RecentStore(tmp_path / "library.db", limit=8)
+    window = MainWindow(settings=settings, recent=recent)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(20)
+    try:
+        menu = window.build_app_menu()
+        submenus = {
+            sub.title(): [action.text() for action in sub.actions()]
+            for sub in menu.findChildren(QMenu)
+            if sub is not menu
+        }
+        labels = [action.text() for action in menu.actions()]
+        for items in submenus.values():
+            labels.extend(items)
+        assert not any("maximi" in label.lower() for label in labels)
+
+        assert submenus["Help"] == [
+            "Keyboard shortcuts",
+            "Preferences…",
+            "About PDF Studio",
+        ]
     finally:
         window.hide()
         recent.close()

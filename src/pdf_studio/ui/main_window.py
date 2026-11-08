@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QTimer, Qt, QUrl
+from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -178,10 +178,9 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(icons.app_icon())
-        # The window is deliberately not maximisable: the maximise button is
-        # removed from the native title bar and any maximise request from the
-        # window manager is undone in changeEvent().
-        self.setWindowFlag(Qt.WindowMaximizeButtonHint, False)
+        # The window is fully maximisable: the native title bar keeps its
+        # maximise/restore button and the in-app header offers the same
+        # action. Maximising is never offered from the overflow (Help) menu.
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
@@ -327,6 +326,9 @@ class MainWindow(QMainWindow):
         self.act_minimize = self._action(
             "Minimize window", lambda: self.showMinimized(), "Ctrl+M"
         )
+        self.act_maximize = self._action(
+            "Maximize / restore window", self.toggle_maximized, "Ctrl+Shift+M"
+        )
         self.act_next_doc = self._action(
             "Next document", self.next_document, "Ctrl+Tab"
         )
@@ -399,6 +401,7 @@ class MainWindow(QMainWindow):
         self.header.menuRequested.connect(self.show_app_menu)
         self.header.settingsRequested.connect(self.preferences)
         self.header.minimizeRequested.connect(lambda: self.showMinimized())
+        self.header.maximizeRequested.connect(self.toggle_maximized)
         self.header.closeRequested.connect(self.close)
         self.mode_bar.modeSelected.connect(self._choose_mode)
         self.mode_bar.moreRequested.connect(self.show_tools_menu)
@@ -471,9 +474,6 @@ class MainWindow(QMainWindow):
             or self.height() < 560
         ):
             self._apply_default_geometry(available)
-        elif self.isMaximized():
-            # A saved maximised geometry is restored as a normal window.
-            self.showNormal()
         self._fit_to_screen(available)
 
         # Panels stay at their saved/default widths even on a small display;
@@ -507,18 +507,10 @@ class MainWindow(QMainWindow):
         if available is None:
             self.resize(1440, 900)
             return
-        # The window cannot be maximised, so it opens at a comfortable size
-        # inside the screen instead of filling it.
-        width = min(1440, int(available.width() * 0.9))
-        height = min(920, int(available.height() * 0.9))
-        self.resize(
-            max(self.minimumWidth(), width),
-            max(self.minimumHeight(), height),
-        )
-        frame = self.frameGeometry()
-        x = available.x() + max(0, (available.width() - frame.width()) // 2)
-        y = available.y() + max(0, (available.height() - frame.height()) // 3)
-        self.move(x, y)
+        # Open maximised so the workspace fills the device screen. The user
+        # can restore the window with the native title-bar button, the
+        # in-app header button or Ctrl+Shift+M.
+        self.showMaximized()
 
     def _fit_to_screen(self, available=None) -> None:
         if self.isMaximized() or self.isFullScreen():
@@ -2436,12 +2428,17 @@ class MainWindow(QMainWindow):
         else:
             self.showFullScreen()
 
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange and self.isMaximized():
-            # The window manager asked for a maximised state. Undo it so the
-            # layout always stays the same.
+    def toggle_maximized(self) -> None:
+        """Maximise or restore the window.
+
+        This is the window's own control (native title bar, in-app header
+        button and Ctrl+Shift+M). It is deliberately not offered from the
+        overflow menu.
+        """
+        if self.isMaximized() or self.isFullScreen():
             self.showNormal()
+        else:
+            self.showMaximized()
 
     def toggle_theme(self) -> None:
         self._apply_theme("dark" if self.settings.theme == "light" else "light")
@@ -2679,6 +2676,10 @@ class MainWindow(QMainWindow):
         help_menu.addAction(self.act_shortcuts)
         help_menu.addAction(self.act_preferences)
         help_menu.addAction(self.act_about)
+        # Note: the overflow menu never offers "Maximize / restore window".
+        # Maximising belongs to the window itself (native title-bar button,
+        # the in-app header button and Ctrl+Shift+M), so the Help section
+        # stays limited to shortcuts, preferences and the About box.
         menu.addSeparator()
         version = menu.addAction(f"{APP_NAME} {self.VERSION}")
         version.setEnabled(False)
