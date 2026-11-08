@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 
 from pdf_studio.engines.pymupdf_engine import PdfEngineDocument, PdfError
+from pdf_studio.services.threads import reap_on_finish, thread_owner
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,12 @@ class RenderService(QObject):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._thread = QThread(self)
+        # The thread is owned by the application, not by this service. A
+        # QThread that is destroyed while it is still running aborts the
+        # process, so the service may be destroyed at any time without
+        # taking the running renderer with it. stop() shuts it down.
+        owner = thread_owner(self)
+        self._thread = QThread(owner)
         self._thread.setObjectName("pdf-render")
         self._worker = _RenderWorker()
         self._worker.moveToThread(self._thread)
@@ -105,6 +111,8 @@ class RenderService(QObject):
         self._render_job.connect(self._worker.render)
         self._worker.rendered.connect(self.rendered)
         self._worker.failed.connect(self.failed)
+        self._thread.finished.connect(self._worker.deleteLater)
+        reap_on_finish(self._thread, owner)
         self._thread.start()
         self._revision = -1
         self._token = 0
@@ -144,7 +152,23 @@ class RenderService(QObject):
         if self._stopped:
             return
         self._stopped = True
-        self._set_doc.disconnect()
-        self._render_job.disconnect()
+        try:
+            self._set_doc.disconnect()
+            self._render_job.disconnect()
+        except RuntimeError:
+            pass
         self._thread.quit()
-        self._thread.wait(4000)
+        if not self._thread.wait(4000):
+            # The worker is busy with a render; let it finish before the
+            # thread is torn down so the process is never aborted.
+            self._thread.wait()
+        try:
+            self._thread.deleteLater()
+        except RuntimeError:
+            pass
+
+    def __del__(self) -> None:  # pragma: no cover - interpreter shutdown path
+        try:
+            self.stop()
+        except Exception:  # noqa: BLE001
+            pass

@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from pdf_studio.core.errors import PdfError
 from pdf_studio.engines.pymupdf_engine import PdfEngineDocument
+from pdf_studio.services.threads import reap_on_finish, thread_owner
 
 
 @dataclass(frozen=True)
@@ -50,21 +51,30 @@ class _SearchThread(QThread):
                 matches = doc.search_page(page, self._query)
                 if matches:
                     count += len(matches)
-                    self.pageResults.emit(self.generation, page, matches)
-                self.progress.emit(self.generation, page + 1, total)
+                    self._emit(self.pageResults, self.generation, page, matches)
+                self._emit(self.progress, self.generation, page + 1, total)
                 if count >= 1000:
                     break
             if not self._cancel.is_set():
-                self.finished.emit(self.generation, count)
+                self._emit(self.finished, self.generation, count)
         except PdfError as exc:
             if not self._cancel.is_set():
-                self.failed.emit(self.generation, str(exc))
+                self._emit(self.failed, self.generation, str(exc))
         except Exception as exc:  # noqa: BLE001
             if not self._cancel.is_set():
-                self.failed.emit(self.generation, f"Search failed: {exc}")
+                self._emit(self.failed, self.generation, f"Search failed: {exc}")
         finally:
             if doc is not None:
                 doc.close()
+
+    def _emit(self, signal, *args) -> None:
+        """Emit a signal, tolerating a controller that was destroyed meanwhile."""
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            # The receiving controller was deleted while the search ran. The
+            # results are no longer needed, so drop them instead of crashing.
+            self._cancel.set()
 
 
 class SearchController(QObject):
@@ -95,28 +105,53 @@ class SearchController(QObject):
         self._query = query
         self._total = 0
         self._count = 0
-        thread = _SearchThread(gen, source, query, self)
+        # The worker is owned by the application, not by this controller. A
+        # QThread that is destroyed while it is still running aborts the
+        # process, so the controller may be destroyed at any time without
+        # taking the running worker with it. The application outlives both,
+        # and the worker deletes itself once it has finished.
+        owner = thread_owner(self)
+        thread = _SearchThread(gen, source, query, owner)
         self._thread = thread
         thread.pageResults.connect(self._on_page)
         thread.progress.connect(self._on_progress)
         thread.finished.connect(self._on_finished)
         thread.failed.connect(self._on_failed)
-        thread.finished.connect(thread.deleteLater)
+        reap_on_finish(thread, owner)
         thread.start()
 
     def cancel(self) -> None:
+        """Stop the running search and wait for the worker to exit."""
         thread = self._thread
-        self._thread = None
         if thread is None:
             return
         try:
             if thread.isRunning():
                 thread.cancel()
-                thread.wait(1500)
+                # The worker checks the cancel flag once per page, so it
+                # stops quickly. The reference is kept until the thread has
+                # really stopped, otherwise Python could free the QThread
+                # object while it is still running.
+                thread.wait(5000)
+                if thread.isRunning():
+                    thread.wait()
         except RuntimeError:
-            # The QThread can already be deleted by its finished -> deleteLater
+            # The QThread was already deleted by its finished -> deleteLater
             # chain while the controller still holds the Python wrapper.
             pass
+        try:
+            if not thread.isRunning():
+                self._thread = None
+        except RuntimeError:
+            self._thread = None
+
+    def shutdown(self) -> None:
+        """Stop the search and wait for the worker to exit.
+
+        Called before the owning window goes away so no thread is left
+        running against a destroyed document.
+        """
+        self.cancel()
 
     def _is_current(self, generation: int) -> bool:
         return generation == self._generation

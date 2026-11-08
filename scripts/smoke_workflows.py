@@ -61,6 +61,7 @@ from pdf_studio.ui.dialogs import (  # noqa: E402
     RedactDialog,
     SignatureDialog,
     SplitDialog,
+    TextBoxDialog,
     UnlockDialog,
     WatermarkDialog,
 )
@@ -355,6 +356,32 @@ def main() -> int:
     assert images_after >= images_before + 2, (images_before, images_after)
     assert "not a cryptographic signature" in window.toast._label.text().lower()  # noqa: SLF001
     print("PASS  image and visual signature appearance placed")
+
+    # -------------------------------------------------------------- text box
+    def textbox_exec(dialog: TextBoxDialog) -> int:
+        dialog.text.setPlainText("Smoke test text box\nSecond line")
+        dialog._accept()  # noqa: SLF001 - emulates pressing "Add text"
+        return dialog.result()
+
+    with patch.object(TextBoxDialog, "exec", textbox_exec):
+        window._add_textbox_at(workspace, 0, 120, 120)  # noqa: SLF001
+    process(app, 0.4)
+
+    boxed = fitz.open(stream=session.snapshot_bytes(), filetype="pdf")
+    try:
+        free_text = [
+            (annot.type[1], annot.info.get("content", ""))
+            for page in boxed
+            for annot in (page.annots() or [])
+            if annot.type[1] == "FreeText"
+        ]
+    finally:
+        boxed.close()
+    assert free_text, (
+        f"the text box annotation was not created; toast={window.toast._label.text()!r}"
+    )
+    assert "Second line" in free_text[0][1]
+    print("PASS  text box annotation created with a second line")
 
     # --------------------------------------------------------------- redaction
     needle = "Annotate without leaving the page"

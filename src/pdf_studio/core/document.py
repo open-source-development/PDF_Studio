@@ -752,9 +752,3 @@ class DocumentSession(QObject):
         session._saved_token = -1
         return session
 
-
-def new_blank_session(width: float = 595, height: float = 842, parent=None) -> DocumentSession:
-    """Create an untitled one-page document without touching the filesystem."""
-    from pdf_studio.engines.pymupdf_engine import blank_pdf_bytes
-
-    return DocumentSession("Untitled.pdf", parent=parent, data=blank_pdf_bytes(width, height))

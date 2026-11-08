@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     QTimer.singleShot(250, window.offer_recovery)
 
     app.aboutToQuit.connect(settings.sync)
+    app.aboutToQuit.connect(window.shutdown)
     _LOG.info("%s %s started", APP_NAME, __version__)
     return app.exec()
 

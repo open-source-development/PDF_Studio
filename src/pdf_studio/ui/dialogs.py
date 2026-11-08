@@ -68,17 +68,25 @@ from pdf_studio.storage.settings import Settings
 from pdf_studio.theme import palette
 from pdf_studio.ui.widgets import SectionLabel, icon_button
 
+# Fixed size for text placed on a page. PDF text does not reflow, so there is
+# no word-processor style size picker in the text dialogs.
+TEXT_PLACEMENT_SIZE = 12.0
+
 
 def _primary(text: str, parent=None) -> QPushButton:
     btn = QPushButton(text, parent)
     btn.setObjectName("Primary")
     btn.setCursor(Qt.PointingHandCursor)
+    # Never let a button steal the Enter key unless it is explicitly marked
+    # as the default button by BaseDialog.add_accept().
+    btn.setAutoDefault(False)
     return btn
 
 
 def _plain(text: str, parent=None) -> QPushButton:
     btn = QPushButton(text, parent)
     btn.setCursor(Qt.PointingHandCursor)
+    btn.setAutoDefault(False)
     return btn
 
 
@@ -120,6 +128,9 @@ class BaseDialog(QDialog):
             btn.clicked.connect(self.accept)
         else:
             btn.clicked.connect(callback)
+        # The accept button is the only default in the dialog, so Enter
+        # confirms it instead of triggering Cancel or a Browse button.
+        btn.setDefault(True)
         self.footer.addWidget(btn)
         return btn
 
@@ -1418,6 +1429,7 @@ class NoteDialog(BaseDialog):
         self.text = QPlainTextEdit(self)
         self.text.setPlaceholderText("Write your comment…")
         self.text.setMinimumHeight(130)
+        self.text.setTabChangesFocus(True)
         self.body.addWidget(self.text)
         author_row = QHBoxLayout()
         author_row.addWidget(QLabel("Author", self))
@@ -1426,6 +1438,7 @@ class NoteDialog(BaseDialog):
         self.body.addLayout(author_row)
         self.add_cancel()
         self.add_accept("Add note", self._accept)
+        self.text.setFocus()
 
     def _accept(self) -> None:
         if not self.text.toPlainText().strip():
@@ -1435,22 +1448,28 @@ class NoteDialog(BaseDialog):
 
 
 class TextBoxDialog(BaseDialog):
+    """Collect plain text to place on a page.
+
+    This is a PDF text placement box, not a word processor: there is no font
+    toolbar, no bold/italic, and no bullet lists. The size is fixed so the
+    placed text stays predictable.
+    """
+
     def __init__(self, parent=None, title: str = "Add text box") -> None:
-        super().__init__(title, "This adds text to the page content.", parent, width=480)
+        super().__init__(
+            title,
+            "Type the text to place on the page. Press Enter for a new line.",
+            parent,
+            width=480,
+        )
         self.text = QPlainTextEdit(self)
         self.text.setPlaceholderText("Type the text to place on the page…")
-        self.text.setMinimumHeight(120)
+        self.text.setMinimumHeight(140)
+        self.text.setTabChangesFocus(True)
         self.body.addWidget(self.text)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Font size", self))
-        self.size = QSpinBox(self)
-        self.size.setRange(6, 72)
-        self.size.setValue(12)
-        row.addWidget(self.size)
-        row.addStretch(1)
-        self.body.addLayout(row)
         self.add_cancel()
         self.add_accept("Add text", self._accept)
+        self.text.setFocus()
 
     def _accept(self) -> None:
         if not self.text.toPlainText().strip():

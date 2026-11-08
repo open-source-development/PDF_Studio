@@ -17,6 +17,11 @@ export, print, crash-recovery, and external-change workflows are functional. The
 preview is honest about what it does not do; a missing external dependency is
 reported before any work is attempted.
 
+There is no "start a blank document" command. PDF Studio edits and converts
+finished documents; it is not a blank-page authoring tool, and it does not
+carry a word processor's font, style, or list formatting. Use a word processor
+for that, then import the result.
+
 The application is developed and tested on Linux. Self-contained Linux `.deb`
 and Windows `.msi` installers are built from this tree: they include Python, Qt,
 PyMuPDF, ONNX Runtime and the RapidOCR models, so users do not install Python or
@@ -64,7 +69,7 @@ few minutes. Later runs need neither.
 ## What is in the preview
 
 - **Home:** recents, pinned files, quick actions, drag-and-drop, open file,
-  new blank PDF, import files to PDF, merge, images to PDF, compare, settings.
+  import files to PDF, merge, images to PDF, compare, settings.
   Dropping a document on the Start page or window routes PDFs to the reader and
   Word, Excel, PowerPoint, text, HTML and image files to the import dialog.
 - **Read:** off-thread page rendering, continuous or single-page layout, fit
@@ -77,6 +82,9 @@ few minutes. Later runs need neither.
   pages, edit metadata, find and replace text across a page or the document, and
   undo/redo. OCR copies open ready for this workflow. PDF text does not reflow
   like a Word paragraph; use PDF-to-Word export for true reflow editing.
+- **Text placement is not a word processor.** Text boxes place plain text at a
+  fixed size. There is no font picker, no bold/italic, and no bullet lists;
+  those belong to document authoring, not to editing a finished PDF.
 - **Organise:** page grid, multi-select, rotate, move, duplicate, delete, insert
   blank or PDF pages, append/merge, extract, split.
 - **Fill & Sign:** AcroForm fields, typed or drawn signature appearance, place in
@@ -304,7 +312,7 @@ Tests redirect all application state with `PDF_STUDIO_HOME` and run Qt offscreen
 The suite includes recovery-store, encrypted-recovery, external-change, and
 recovery-dialog contracts.
 Some tests are skipped when the relevant external engine is not installed. The
-suite currently has 90 tests, including Office/HTML export, direct text-edit,
+suite currently has 103 tests, including Office/HTML export, direct text-edit,
 tab-close, home-layout, and text-replacement coverage.
 
 ## Documentation

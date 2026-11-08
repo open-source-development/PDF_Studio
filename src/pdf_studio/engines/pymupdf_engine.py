@@ -624,15 +624,7 @@ class PdfEngineDocument:
             r = fitz.Rect(rect)
             if r.is_empty or not r.is_valid:
                 raise PdfOperationError("Text box is too small.")
-            annot = p.add_freetext_annot(
-                r,
-                text,
-                fontsize=font_size,
-                text_color=color,
-                fill_color=fill,
-                border_color=border,
-                border_width=0.8,
-            )
+            annot = self._create_freetext(p, r, text, font_size, color, fill, border)
             annot.set_info(title=author, content=text)
             annot.update()
             return self._annot_info(p, page, annot)
@@ -640,6 +632,51 @@ class PdfEngineDocument:
             raise
         except Exception as exc:
             raise PdfOperationError(f"Could not add text box: {exc}") from exc
+
+    def _create_freetext(
+        self,
+        page,
+        rect,
+        text: str,
+        font_size: float,
+        color: tuple[float, float, float],
+        fill: tuple[float, float, float],
+        border: tuple[float, float, float],
+    ):
+        """Create a FreeText annotation on PyMuPDF 1.x and 2.x.
+
+        PyMuPDF 2.0 rejects ``border_color``/``border_width`` unless rich text
+        is enabled. Rich text is not used here because it reinterprets the
+        content as markup, so on 2.x the annotation is created without border
+        arguments and the border is applied to the annotation dictionary
+        afterwards.
+        """
+        common = {
+            "fontsize": font_size,
+            "text_color": color,
+            "fill_color": fill,
+        }
+        try:
+            return page.add_freetext_annot(
+                rect,
+                text,
+                border_color=border,
+                border_width=0.8,
+                **common,
+            )
+        except (ValueError, TypeError):
+            annot = page.add_freetext_annot(rect, text, **common)
+            try:
+                annot.set_border(width=0.8)
+            except Exception:  # noqa: BLE001 - border styling is cosmetic
+                pass
+            try:
+                self._doc.xref_set_key(
+                    annot.xref, "C", f"[{border[0]} {border[1]} {border[2]}]"
+                )
+            except Exception:  # noqa: BLE001 - border styling is cosmetic
+                pass
+            return annot
 
     def add_rect(
         self,
@@ -2119,14 +2156,3 @@ def image_dimensions(path: str) -> tuple[int, int]:
     except Exception:
         return (0, 0)
 
-
-def blank_pdf_bytes(width: float = 595, height: float = 842) -> bytes:
-    """Return a one-page blank PDF without exposing the engine to the domain."""
-    try:
-        doc = fitz.open()
-        doc.new_page(width=width, height=height)
-        data = doc.tobytes()
-        doc.close()
-        return data
-    except Exception as exc:
-        raise PdfOperationError(f"Could not create a blank document: {exc}") from exc

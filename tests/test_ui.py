@@ -970,30 +970,3 @@ def test_main_window_extract_pages_validates_output(qtbot, sample_copy, tmp_path
         recent.close()
 
 
-def test_main_window_new_blank_document_marks_untitled(qtbot, tmp_path, monkeypatch):
-    settings = Settings()
-    recent = RecentStore(tmp_path / "library.db", limit=8)
-    window = MainWindow(settings=settings, recent=recent)
-    qtbot.addWidget(window)
-    window.show()
-    qtbot.wait(10)
-    try:
-        window.new_blank()
-        assert len(window._workspaces) == 1
-        workspace = window._workspaces[0]
-        assert workspace.session.is_untitled
-        assert workspace.session.is_modified
-        assert window.tabs.tabText(1).endswith("•")
-
-        # The close prompt is correct for a modified untitled document; bypass
-        # it here so the test does not block on a modal dialog.
-        monkeypatch.setattr(window, "_confirm_close", lambda _workspace: True)
-        window._close_workspace(workspace)
-        assert len(window._workspaces) == 0
-    finally:
-        for workspace in list(window._workspaces):
-            workspace.stop()
-            workspace.session.close()
-        window._cancel_search(clear_ui=True)
-        window.hide()
-        recent.close()

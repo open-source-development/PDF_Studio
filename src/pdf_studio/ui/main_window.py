@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_studio import APP_NAME, __version__, icons
-from pdf_studio.core.document import DocumentSession, new_blank_session
+from pdf_studio.core.document import DocumentSession
 from pdf_studio.core.errors import PdfError, PdfPasswordRequired
 from pdf_studio.core.types import PdfSecurityInfo
 from pdf_studio.core.utils import human_size
@@ -108,6 +108,7 @@ from pdf_studio.ui.dialogs import (
     ShortcutsDialog,
     SignatureDialog,
     SplitDialog,
+    TEXT_PLACEMENT_SIZE,
     TextBoxDialog,
     UnlockDialog,
     WatermarkDialog,
@@ -279,7 +280,6 @@ class MainWindow(QMainWindow):
         self.toast = Toast(self)
 
     def _build_actions(self) -> None:
-        self.act_new = self._action("New blank PDF", self.new_blank, "Ctrl+N")
         self.act_open = self._action("Open PDF…", self.open_files, "Ctrl+O")
         self.act_import = self._action(
             "Import files to PDF…", self.import_files, "Ctrl+Shift+I"
@@ -424,7 +424,6 @@ class MainWindow(QMainWindow):
         self.home.openRequested.connect(self.open_files)
         self.home.openPathsRequested.connect(self.open_paths)
         self.home.importRequested.connect(self.import_files)
-        self.home.newBlankRequested.connect(self.new_blank)
         self.home.quickToolRequested.connect(self.run_quick_tool)
         self.home.removeRecentRequested.connect(self.remove_recent)
         self.home.pinRecentRequested.connect(self.pin_recent)
@@ -1185,17 +1184,6 @@ class MainWindow(QMainWindow):
         )
         return None
 
-    def new_blank(self) -> None:
-        try:
-            session = new_blank_session(parent=self)
-        except Exception as exc:  # noqa: BLE001
-            self._show_error("Could not create document", str(exc))
-            return
-        workspace = self._build_workspace(session)
-        self._activate_workspace(workspace, "read")
-        self.show_toast("Created a blank A4 document.")
-        self._update_action_states()
-
     # ------------------------------------------------------------------ close
     def close_active(self) -> None:
         workspace = self._active_workspace()
@@ -1365,7 +1353,7 @@ class MainWindow(QMainWindow):
         workspace = self._active_workspace()
         if workspace is None or self._mode == "home":
             self.header.set_document("Home", "", False)
-            self.setWindowTitle(f"{APP_NAME} — PDF workspace")
+            self.setWindowTitle(APP_NAME)
             return
         session = workspace.session
         path = "" if session.is_untitled else session.display_path
@@ -2574,10 +2562,18 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------- menus
     def show_app_menu(self) -> None:
+        menu = self.build_app_menu()
+        menu.exec(self.header.menu_global_rect())
+
+    def build_app_menu(self) -> QMenu:
+        """Build the application menu without opening it.
+
+        Kept separate from :meth:`show_app_menu` so the menu contents can be
+        inspected without a blocking popup.
+        """
         self._update_action_states()
         menu = QMenu(self)
         file_menu = menu.addMenu("File")
-        file_menu.addAction(self.act_new)
         file_menu.addAction(self.act_open)
         file_menu.addAction(self.act_import)
         file_menu.addAction(self.act_unlock)
@@ -2675,7 +2671,7 @@ class MainWindow(QMainWindow):
         version = menu.addAction(f"{APP_NAME} {self.VERSION}")
         version.setEnabled(False)
 
-        menu.exec(self.header.menu_global_rect())
+        return menu
 
     def show_tools_menu(self) -> None:
         self._update_action_states()
@@ -2779,6 +2775,17 @@ class MainWindow(QMainWindow):
             if not self._confirm_close(workspace):
                 event.ignore()
                 return
+        self.shutdown()
+        event.accept()
+
+    def shutdown(self) -> None:
+        """Stop every background thread and close every open document.
+
+        Called on close, on application quit, and when the window is garbage
+        collected. Background threads must not outlive the documents they read.
+        """
+        if getattr(self, "_closing", False):
+            return
         self._closing = True
         self._external_timer.stop()
         self._cancel_search(clear_ui=False)
@@ -2795,7 +2802,12 @@ class MainWindow(QMainWindow):
             self.recent_store.close()
         except Exception:
             pass
-        event.accept()
+
+    def __del__(self) -> None:  # pragma: no cover - interpreter shutdown path
+        try:
+            self.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _save_window_state(self) -> None:
         self._capture_panel_widths()
@@ -2844,7 +2856,6 @@ class MainWindow(QMainWindow):
         home.openRequested.connect(self.open_files)
         home.openPathsRequested.connect(self.open_paths)
         home.importRequested.connect(self.import_files)
-        home.newBlankRequested.connect(self.new_blank)
         home.quickToolRequested.connect(self.run_quick_tool)
         home.removeRecentRequested.connect(self.remove_recent)
         home.pinRecentRequested.connect(self.pin_recent)
@@ -2888,7 +2899,7 @@ class MainWindow(QMainWindow):
                 page,
                 (left, top, right, bottom),
                 dialog.text.toPlainText().strip(),
-                font_size=float(dialog.size.value()),
+                font_size=TEXT_PLACEMENT_SIZE,
             )
         except PdfError as exc:
             self._show_error("Could not add text box", str(exc))
@@ -2904,7 +2915,7 @@ class MainWindow(QMainWindow):
         if not text:
             return
         width, height = workspace.session.page_size(page)
-        size = float(dialog.size.value())
+        size = TEXT_PLACEMENT_SIZE
         left = max(8.0, min(float(x), width - 40.0))
         top = max(8.0, min(float(y), height - 30.0))
         right = max(left + 80.0, width - 24.0)

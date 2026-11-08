@@ -68,6 +68,7 @@ PyMuPDF objects into the plain dataclasses in `core/types.py`.
 | `src/pdf_studio/engines/pymupdf_engine.py` | The only PDF-library import: open/authenticate, render, text and selection geometry, annotations, forms, attachments, page operations, redaction, metadata, save, OCR text layers, conversion helpers. |
 | `src/pdf_studio/services/render.py` | Per-workspace render thread and stale-request handling. |
 | `src/pdf_studio/services/search.py` | Cancellable, incremental background search. |
+| `src/pdf_studio/services/threads.py` | Worker thread ownership and safe reaping helpers. |
 | `src/pdf_studio/services/tasks.py` | Generic `BackgroundTask` QThread for conversions and comparisons. |
 | `src/pdf_studio/services/conversions.py` | Snapshot-safe copy, split, compress, OCR, image, text, merge, Office-to-PDF, protect, inspect-security, and decrypt workflows. |
 | `src/pdf_studio/services/document_import.py` | Word/Excel/PowerPoint, text, HTML, and image import to PDF, with a native fallback and optional LibreOffice. |
@@ -178,6 +179,20 @@ Each `DocumentWorkspace` creates one `RenderService`.
 The layout supports continuous scrolling and single-page mode. Fit-width and
 fit-page choices are recalculated when the viewport, zoom, or page set changes.
 
+### Thread ownership rule
+
+Worker threads are owned by the application, never by a widget, and are deleted
+only after they have stopped.
+
+- A `QThread` destroyed while it is still running aborts the whole process, so
+  a workspace that is closed mid-render must not take its worker with it.
+- `QThread.finished` connected straight to `deleteLater` is only safe when the
+  thread object lives in the thread it runs. `services/threads.py` provides
+  `thread_owner()` and `reap_on_finish()`, which wait for the worker and then
+  delete it from the owner's thread.
+- `MainWindow.shutdown()` stops the search controller and every render service.
+  It runs on close, on `aboutToQuit`, and when the window is collected.
+
 ## 6. Search
 
 `SearchController` runs a `_SearchThread` for the active document.
@@ -189,9 +204,11 @@ fit-page choices are recalculated when the viewport, zoom, or page set changes.
 - Matching scans page by page and emits page results incrementally, so the user
   can navigate before the full document is finished. The current UI caps a
   result set at 1,000 matches.
-- Cancellation sets a thread event; the controller waits briefly for the thread
+- Cancellation sets a thread event; the controller waits for the thread to stop
   and ignores later signals. Closing a workspace cancels search before detaching
   panel sessions.
+- The controller may be destroyed while a search runs. The worker keeps itself
+  alive and deletes itself once it has finished.
 - Search is text-layer search. A scanned page without OCR has no matches.
 
 ## 7. Background jobs
@@ -290,7 +307,7 @@ Mode behaviour:
 
 | Mode | Main tools / commands |
 | --- | --- |
-| Home | Open, import to PDF, new blank, recent/pinned files, merge, images to PDF, compare, settings. |
+| Home | Open, import to PDF, recent/pinned files, merge, images to PDF, compare, settings. |
 | Read | Select/pan, rotate page, find, continuous/single layout, details, print. |
 | Comment | Highlight, underline, strikeout, note, ink, rectangle, text box, stamp, colour, flatten. |
 | Edit | Select, add text, text box, place image, undo/redo, rotate, metadata. |

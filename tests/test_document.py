@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pdf_studio.core.document import DocumentSession, new_blank_session
+from pdf_studio.core.document import DocumentSession
 from pdf_studio.core.errors import PdfOperationError, PdfPasswordRequired
 from pdf_studio.core.types import Metadata
 
@@ -169,22 +169,6 @@ def test_save_to_folder_is_rejected(session_for, tmp_path):
     with pytest.raises(PdfOperationError):
         session.save_as(tmp_path)
     assert session.is_modified is False
-
-
-def test_new_blank_session_is_untitled_until_saved(tmp_path):
-    session = new_blank_session()
-    try:
-        assert session.is_untitled
-        assert session.is_modified
-        assert session.page_count == 1
-        assert session.page_size(0) == pytest.approx((595, 842))
-        target = tmp_path / "blank.pdf"
-        session.save_as(target)
-        assert target.exists()
-        assert not session.is_untitled
-        assert not session.is_modified
-    finally:
-        session.close()
 
 
 def test_form_fill_undo_and_round_trip_through_save(session_for, tmp_path):

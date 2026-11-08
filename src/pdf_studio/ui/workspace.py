@@ -137,6 +137,9 @@ class DocumentWorkspace(QWidget):
         return label
 
     def stop(self) -> None:
+        if getattr(self, "_stopped", False):
+            return
+        self._stopped = True
         self.viewer.shutdown()
         self.organize.set_workspace_active(False)
         self.render_service.stop()
@@ -144,3 +147,9 @@ class DocumentWorkspace(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         self.stop()
         super().closeEvent(event)
+
+    def __del__(self) -> None:  # pragma: no cover - interpreter shutdown path
+        try:
+            self.stop()
+        except Exception:  # noqa: BLE001
+            pass
