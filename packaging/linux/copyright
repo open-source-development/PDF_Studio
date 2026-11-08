@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: PDF Studio
+Source: local build
+
+Files: *
+Copyright: 2026 Sandeep Lohani
+License: Proprietary
+ This development preview is distributed for local use by its author.
+ Redistribution, sublicensing, or commercial distribution requires the
+ author's permission. Third-party components retain their own licenses.

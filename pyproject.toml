@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-studio"
+version = "0.1.0"
+description = "An all-in-one, local-first desktop PDF workspace."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LicenseRef-Proprietary"
+authors = [{ name = "PDF Studio" }]
+dependencies = [
+    # Qt 6.12.0 has a Wayland dialog raster regression on this target; keep the
+    # last validated Qt release until a fixed version can be tested end to end.
+    "PySide6-Essentials==6.10.3",
+    "PyMuPDF>=1.24",
+    "Pillow>=10",
+    # Local OCR without a cloud service or a system Tesseract install. The
+    # package includes its ONNX models; keep the tested 1.4 API.
+    "rapidocr_onnxruntime==1.4.4",
+    # Optional Tesseract backend. The Python wrapper is harmless without the
+    # system binary; availability is checked before the workflow starts.
+    "pytesseract>=0.3.13",
+    # Local Office export. No cloud conversion is used.
+    "pdf2docx>=0.5.13",
+    "python-docx>=1.2",
+    "openpyxl>=3.1",
+    "python-pptx>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4", "pyflakes>=3.2"]
+
+[project.scripts]
+pdf-studio = "pdf_studio.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pdf_studio = ["assets/icons/*.svg", "assets/branding/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

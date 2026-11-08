@@ -1,0 +1,90 @@
+name: Build installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  linux-deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot dpkg-dev
+      - name: Create virtual environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[dev]" pyinstaller
+      - name: Build Debian package
+        run: |
+          chmod +x packaging/linux/build_deb.sh packaging/build_assets.py
+          ./packaging/linux/build_deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfstudio-linux-deb
+          path: |
+            dist/pdfstudio.deb
+            dist/pdfstudio_*_amd64.deb
+          if-no-files-found: error
+
+  windows-msi:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create virtual environment
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          ./.venv/Scripts/python.exe -m pip install --upgrade pip
+          ./.venv/Scripts/python.exe -m pip install -r packaging/windows/requirements-build.txt
+          ./.venv/Scripts/python.exe -m pip install --no-deps -e .
+      - name: Install WiX Toolset
+        run: choco install wixtoolset --version=3.14.1 -y --no-progress
+      - name: Build MSI
+        shell: powershell
+        run: |
+          $wix = "C:\Program Files (x86)\WiX Toolset v3.14\bin"
+          if (Test-Path $wix) { $env:Path = "$wix;$env:Path" }
+          ./packaging/windows/build_msi.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfstudio-windows-msi
+          path: |
+            dist/pdfstudio.msi
+            dist/pdfstudio_*_x64.msi
+          if-no-files-found: error
+
+  macos-dmg-pkg:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create virtual environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[dev]" pyinstaller
+      - name: Build DMG and PKG
+        run: |
+          chmod +x packaging/macos/build_macos.sh packaging/build_assets.py
+          ./packaging/macos/build_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfstudio-macos
+          path: |
+            dist/pdfstudio.dmg
+            dist/pdfstudio.pkg
+          if-no-files-found: error

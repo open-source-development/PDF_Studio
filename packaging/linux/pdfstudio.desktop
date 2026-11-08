@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PDF Studio
+GenericName=PDF Workspace
+Comment=Read, edit, organize, sign, OCR and protect PDF documents
+TryExec=/opt/pdfstudio/pdfstudio
+Exec=/opt/pdfstudio/pdfstudio %F
+Icon=pdfstudio
+Terminal=false
+StartupNotify=true
+StartupWMClass=pdf-studio
+Categories=Office;Graphics;Viewer;
+MimeType=application/pdf;
+Keywords=PDF;document;editor;OCR;sign;merge;split;compress;

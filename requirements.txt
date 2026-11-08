@@ -1,0 +1,31 @@
+# PDF Studio runtime dependencies.
+#
+# The canonical dependency list lives in pyproject.toml. This file mirrors the
+# runtime section of it so that the one-command launcher can install
+# dependencies without needing a build backend.
+#
+# Regenerate this file whenever the runtime dependencies change in
+# pyproject.toml.
+
+# Qt 6 bindings. 6.12.0 has a Wayland dialog raster regression on the tested
+# target; 6.10.3 is the last validated release.
+PySide6-Essentials==6.10.3
+
+# PDF engine (also AGPL-3.0 / commercial - see docs/LICENSE_NOTES.md).
+PyMuPDF>=1.24
+
+# Image handling for raster exports and page rendering.
+Pillow>=10
+
+# Local OCR. Bundles its own ONNX models, so no system Tesseract is required.
+rapidocr_onnxruntime==1.4.4
+
+# Optional Tesseract backend. Harmless without the system binary; the app
+# checks availability before starting an OCR job.
+pytesseract>=0.3.13
+
+# Local Office export / import.
+pdf2docx>=0.5.13
+python-docx>=1.2
+openpyxl>=3.1
+python-pptx>=1.0

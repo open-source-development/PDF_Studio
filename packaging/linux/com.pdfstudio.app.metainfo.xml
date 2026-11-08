@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.pdfstudio.app</id>
+  <name>PDF Studio</name>
+  <summary>Read, edit, organize, sign, OCR and protect PDF documents</summary>
+  <description>
+    <p>
+      PDF Studio is a local-first desktop PDF workspace. It combines reading,
+      reviewing, in-place text editing, page organization, filling and visual
+      signatures, OCR, redaction, password protection, comparison, merging,
+      splitting, compression, and Office/HTML/image export in one application.
+    </p>
+    <p>
+      Documents stay on the device unless the user explicitly shares them.
+      OCR uses Tesseract when installed or the bundled RapidOCR fallback.
+    </p>
+  </description>
+  <launchable type="desktop-id">pdfstudio.desktop</launchable>
+  <icon type="stock">pdfstudio</icon>
+  <categories>
+    <category>Office</category>
+    <category>Graphics</category>
+  </categories>
+  <keywords>
+    <keyword>PDF</keyword>
+    <keyword>editor</keyword>
+    <keyword>OCR</keyword>
+    <keyword>merge</keyword>
+    <keyword>split</keyword>
+    <keyword>sign</keyword>
+  </keywords>
+  <developer_name>Sandeep Lohani</developer_name>
+  <content_rating type="oars-1.1"/>
+</component>
