@@ -20,6 +20,20 @@ This generates:
 - `packaging/assets/pdfstudio.ico` — Windows executable and MSI icon
 - `packaging/assets/pdfstudio.icns` — macOS application icon
 
+The generated files are committed, because they are part of the application
+and not a build output. A different Pillow or zlib version writes slightly
+different PNG bytes, so a build must not regenerate them: every platform has
+to ship the same bytes as the repository, and a build must not change the
+working tree. The build scripts therefore call
+
+```bash
+.venv/bin/python packaging/build_assets.py --only-if-changed
+```
+
+which regenerates the assets only when `logo.png` changed or an output is
+missing. The digest of the artwork is recorded in
+`packaging/assets/logo.sha256` to decide that.
+
 The installed desktop entry, Start-menu shortcut, MSI Add/Remove icon, and macOS
 app bundle all use the generated PDF Studio icon.
 
@@ -30,7 +44,17 @@ Build on Ubuntu 24.04 or a compatible Debian/Ubuntu x86_64 host:
 ```bash
 cd "/path/to/pdf studio"
 .venv/bin/pip install pyinstaller
+sudo apt-get install -y patchelf       # rewrites the run path of the bundle
 ./packaging/linux/build_deb.sh
+```
+
+The script also needs the build tools of the bundled OCR runtime, because it
+builds that runtime itself when it is not staged yet:
+
+```bash
+sudo apt-get install -y \
+  autoconf automake build-essential cmake libjpeg-turbo8-dev libpng-dev \
+  libtool pkg-config zlib1g-dev curl
 ```
 
 Outputs:
@@ -38,6 +62,10 @@ Outputs:
 ```text
 dist/pdfstudio_0.1.0_amd64.deb
 dist/pdfstudio.deb
+dist/pdfstudio_0.1.0_amd64.tar.gz
+dist/pdfstudio.tar.gz
+dist/pdfstudio_0.1.0_amd64.tar.xz
+dist/pdfstudio.tar.xz
 ```
 
 Install and launch from the application menu:
@@ -47,25 +75,255 @@ sudo apt install ./dist/pdfstudio.deb
 ```
 
 The package installs to `/opt/pdfstudio`, adds `/usr/bin/pdfstudio`, registers a
-desktop entry and PDF “Open with” association, and installs the icon in the
+desktop entry and PDF "Open with" association, and installs the icon in the
 hicolor theme. It embeds Python, Qt, PyMuPDF, ONNX Runtime and the RapidOCR
 models, so neither Python nor Tesseract has to be installed by the user. Tesseract
 and LibreOffice are listed as optional suggestions, not dependencies; the
 bundled OCR engine is the default working backend.
 
+### The bundled OCR runtime
+
+The installer has to carry its own Tesseract runtime, because a freshly
+installed machine has none and the application would silently fall back to
+nothing. The runtime is therefore part of the build, and the build fails when
+it is missing:
+
+```bash
+# Builds the runtime when packaging/tesseract/stage does not exist yet.
+packaging/tesseract/fetch_tesseract_source.sh 5.5.1
+packaging/tesseract/build_tesseract.sh --static \
+  --source "$PWD/tesseract-ocr-tesseract-5.5.1" \
+  --output "$PWD/packaging/tesseract/stage"
+```
+
+The static build compiles Leptonica and libtiff from source into a private
+prefix, so the staged executable needs nothing but the C runtime and can be
+copied into the installer as a single file. `docs/TESSERACT.md` describes the
+build in detail.
+
+### The package has no library dependencies
+
+The only package the installer depends on is `libc6`. Everything else — the XCB
+client libraries, Wayland, the TIFF codec, the OpenGL dispatchers and the C++
+runtime — is inside the application directory.
+
+This is deliberate. A package that lists `libxcb-cursor0`, `libxcb-icccm4`,
+`libxcb-image0`, `libxcb-keysyms1`, `libxcb-render-util0` and
+`libxcb-xinerama0` cannot be installed on a minimal machine: `dpkg` refuses to
+configure it and the application is left half-installed.
+
+The bundling is done by `packaging/linux/bundle_system_libs.py`:
+
+1. it removes the symbolic links PyInstaller leaves behind, so that every
+   library has exactly one path inside the bundle,
+2. it walks every ELF file in the frozen bundle and collects the libraries they
+   need,
+3. it copies the ones that are not already inside the bundle into
+   `_internal/syslibs` (and the OpenGL dispatchers into `_internal/gllibs`),
+4. it rewrites the run path of every file in the bundle so that the private
+   copies are found,
+5. it walks the bundle the way the dynamic loader would and reports anything
+   that is still missing.
+
+Three details make this work in practice:
+
+- **The run path has to be written as `$ORIGIN/...`.** A plain relative path in
+  `DT_RUNPATH` is interpreted relative to the current working directory, not
+  relative to the file that carries it, so the application would only start
+  from one particular directory.
+- **A library may only have one path in the bundle.** PyInstaller keeps the
+  real file of a library in the directory the wheel put it in and leaves a
+  symbolic link to it in `_internal`. The loader may open the library through
+  either name, and `$ORIGIN` is the directory the loader opened the file
+  *from*, not the directory the file really lives in. A library that is opened
+  through the link therefore gets a run path that points at the wrong
+  directories and does not find its own dependencies — the application then
+  fails with a missing `libEGL.so.1` or a missing XCB library even though
+  both are inside the bundle. The build removes the links.
+- **The OpenGL dispatchers are looked up in the operating system first.** They
+  have to match the graphics driver of the machine, and a proprietary driver
+  does not mix with a generic dispatch library from another release. The
+  bundled copies are only a fallback for a machine that has no graphics stack
+  at all.
+- **One library is fetched from the Debian archive.** Qt's TIFF image plugin
+  links against `libtiff.so.5`, which is no longer part of the current Ubuntu
+  release. The exact file is downloaded from `archive.ubuntu.com` and unpacked
+  into the bundle. Several candidate URLs are tried in order, because the
+  archive drops a revision as soon as a security update replaces it, and a
+  single pinned URL turns into a 404 the next time upstream publishes one.
+  The build fails loudly if none of them works, so a bundle with a missing
+  TIFF codec is never published.
+
+The C runtime itself cannot be bundled. The dynamic loader, `libc` and the
+other core objects have to match the kernel and the rest of the system. The
+bundle is therefore built on Ubuntu 24.04 and needs glibc 2.38 or newer; the
+only libraries it expects from the operating system are `libc.so.6`,
+`libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `libresolv.so.2`, `librt.so.1`
+and `libutil.so.1`, all of which are part of the `libc6` package.
+
+### Checking that the installer is portable
+
+`packaging/linux/test_minimal_container.sh` installs the package in a plain
+Ubuntu container, which has glibc but no X11, no XCB, no Wayland and no
+OpenGL, and then starts the installed application:
+
+```bash
+./packaging/linux/test_minimal_container.sh dist/pdfstudio_0.1.0_amd64.deb
+```
+
+### The portable archives
+
+The same bundle is also published as a compressed archive, so it can run on a
+machine where installing packages is not allowed:
+
+```bash
+tar -xJf pdfstudio.tar.xz          # or: tar -xzf pdfstudio.tar.gz
+./pdfstudio/run.sh
+```
+
+Two compressions are produced. XZ compresses the binary payload noticeably
+better and is the archive the release page points at; GZIP is kept as well,
+because a minimal container image does not necessarily have the XZ
+decompressor installed and cannot open a `.tar.xz` without it.
+
+The build emits both, and both carry the same bundle: an XZ archive is a
+compressed copy of the byte-identical directory that the GZIP archive carries,
+so a user who picks the wrong one has not picked a different build.
+
+`packaging/linux/test_portable_archive.sh` checks an archive the same way the
+Debian package is checked. It unpacks it in a plain Ubuntu container, starts
+the application, runs the bundled Tesseract, and confirms that the licence, the
+source offer and the notices are inside the archive:
+
+```bash
+./packaging/linux/test_portable_archive.sh dist/pdfstudio_0.1.0_amd64.tar.xz
+./packaging/linux/test_portable_archive.sh dist/pdfstudio_0.1.0_amd64.tar.gz
+```
+
+The archive is unpacked into a directory the script owns, so the test never
+writes into the installed tree and can be run repeatedly.
+
+The legal documents ship with the package. `LICENSE`, `NOTICE`,
+`THIRD_PARTY_NOTICES` and the terms, privacy notice, licensing policy and
+dependency inventory are installed in `/usr/share/doc/pdfstudio/`, alongside
+the Debian `copyright` file. AGPL-3.0 sections 4 and 6 require the licence
+and the Corresponding Source offer to reach every recipient of the object
+code, and Apache-2.0, LGPL-3.0 and the BSD licences require their own text to
+be distributed with the binary. The portable archive carries the same set.
+
+The build ends by running the self-containment check on the frozen
+application and by regenerating `dist/SHA256SUMS`. The build fails if the
+bundle is missing a runtime component, so a broken package is never
+published.
+
 ## Windows (.msi)
 
-Build on Windows. PyInstaller cannot produce a native Windows bundle from Linux.
+PyInstaller cannot produce a native Windows bundle from Linux by itself, because
+the frozen application contains Windows-native DLLs. The MSI can nevertheless be
+built on Linux: a Windows Python interpreter runs under Wine to freeze the
+application, and the native msitools WiX compiler (`wixl`) turns that bundle
+into an MSI.
+
+There are two supported ways to build it.
+
+### Building on Linux (Wine)
+
+This is the path that was used to produce the installer in this workspace.
+
+The build has three stages:
+
+1. **Freeze the application.** A 64-bit Windows Python runs under Wine and
+   executes PyInstaller with the shared `packaging/pdfstudio.spec`.
+2. **Harvest the bundle.** `wixl-heat` turns the frozen directory into WiX XML
+   with one component per file and a `PdfStudioFiles` component group.
+3. **Compile the MSI.** `wixl` compiles the product definition and the
+   harvested files into a single MSI with an embedded cabinet.
+
+Prerequisites:
+
+- Wine (`wine` and `wineboot`) with a 64-bit prefix
+- The `wixl` and `wixl-data` packages from Debian, unpacked into a local
+  prefix — no root access is needed
+- The `msitools` package, for `msiextract` and `msiinfo`
+- A Windows Tesseract runtime in `packaging/tesseract/stage-win`
+
+Stage the Windows Tesseract runtime first. It is built from the MSYS2
+MinGW-w64 packages, so no compiler is needed:
+
+```bash
+.venv/bin/python packaging/tesseract/fetch_windows_tesseract.py \
+    --output packaging/tesseract/stage-win \
+    --cache /tmp/opencode/msys2-cache
+```
+
+The MSYS2 packages are compressed with zstd, which a default Windows machine
+does not have. The script unpacks them with the `zstandard` Python module when
+it is installed and falls back to the `zstd` command line tool otherwise, so
+`pip install zstandard` is enough to make it work everywhere.
+
+Then prepare the Wine prefix and build:
+
+```bash
+# Installs Windows Python 3.12.10 into the prefix and creates .venv-windows.
+packaging/windows/setup_wine_python.sh /tmp/opencode/wine64
+
+# Freezes the application with PyInstaller under Wine.
+packaging/windows/build_app_wine.sh /tmp/opencode/wine64
+
+# Compiles the MSI from the frozen bundle.
+WIXL_BIN=/tmp/opencode/tools/wixl/usr/bin \
+    packaging/windows/build_msi_linux.sh build/windows-dist/pdfstudio dist
+```
+
+Outputs:
+
+```text
+dist/pdfstudio.msi
+dist/pdfstudio_0.1.0_x64.msi
+```
+
+Two Wine quirks are handled inside the scripts and are worth knowing if you
+extend them:
+
+- Wine cannot initialise the Python standard streams when the output is
+  redirected straight to a file. Every Wine command is piped through `tee`, and
+  the exit status is read from `PIPESTATUS`.
+- Wine 9 does not implement the `CopyFile2` Windows API, which CPython's
+  `shutil.copy2` calls. The call aborts the process, which breaks `pip` and
+  `setuptools`. `packaging/windows/wine_sitecustomize.py` replaces it with a
+  plain read/write copy, and `setup_wine_python.sh` copies that file into the
+  virtual environment's `site-packages`, where Python imports it automatically.
+
+The `setup_wine_python.sh` script also has to translate the paths that the
+Windows Python opens: a Linux path in a command-line argument is not
+translated by Wine, so `winepath -w` is used for the requirements file and the
+virtual environment. An already-initialised prefix is left alone, because
+`wineboot` blocks while another Wine process still holds the prefix.
+
+### Building on Windows
 
 Prerequisites:
 
 - Python 3.11 or newer
 - WiX Toolset **v3.14** with `heat.exe`, `candle.exe`, and `light.exe` on `PATH`
 - A virtual environment populated from `packaging/windows/requirements-build.txt`
+- The Windows Tesseract runtime in `packaging/tesseract/stage-win`
 
 The requirements file pins PySide6 6.8.3. This is deliberate: the 6.10.x Windows
 wheel links an `icuuc.dll` that it does not ship, while 6.8.3 is self-contained.
-It also pins a NumPy/OpenCV combination validated in this build.
+It also pins a NumPy/OpenCV combination validated in this build, and it carries
+`zstandard`, which the Tesseract fetcher needs to unpack the MSYS2 packages.
+
+The Tesseract runtime has to be staged before the application is frozen.
+Without it the bundle falls back to a Tesseract installed on the machine, and
+a freshly installed Windows machine has none, so the build stops instead of
+shipping an installer whose OCR does not work:
+
+```powershell
+.\.venv\Scripts\python.exe packaging\tesseract\fetch_windows_tesseract.py `
+    --output packaging\tesseract\stage-win `
+    --cache "$env:TEMP\msys2-cache"
+```
 
 From PowerShell in the repository root:
 
@@ -83,16 +341,36 @@ dist\pdfstudio.msi
 dist\pdfstudio_0.1.0_x64.msi
 ```
 
-The MSI installs to `%ProgramFiles%\PDF Studio`, creates Start-menu and desktop
-shortcuts, registers PDF “Open with” support without stealing the default PDF
-handler, and sets the Add/Remove Programs icon. It packages the bundled
-RapidOCR models, ONNX Runtime, PyMuPDF, Office/HTML export libraries, and the
-full Qt runtime.
+This is the installer that the release publishes. It is built with the WiX
+Toolset, so it has the full installer interface, the licence screen, the Start
+menu and desktop shortcuts and the uninstall entries. The Linux/Wine path
+below produces a working installer as well, but it has no installer interface,
+so it is used as the reproducible recipe and as the artifact that can be built
+without a Windows machine — not as the published download.
 
-### Windows SmartScreen and “blocked” files
+### What the MSI contains
+
+Both build paths produce the same package. It packages the bundled RapidOCR
+models, ONNX Runtime, PyMuPDF, Office/HTML export libraries, the full Qt
+runtime, the MSVC C++ runtime, and the Windows Tesseract runtime with its
+English language data.
+
+The legal documents (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES` and the
+terms, privacy notice, licensing policy and dependency inventory) are
+installed in a `legal` folder next to the executable, because AGPL-3.0
+sections 4 and 6 require the licence and the Corresponding Source offer to
+reach every recipient, and Apache-2.0, LGPL-3.0 and the BSD licences require
+their text to be distributed with the binary.
+
+The build ends by running the self-containment check on the frozen
+application and by regenerating `dist/SHA256SUMS`. The build fails if the
+bundle is missing a runtime component, so a broken installer is never
+published.
+
+### Windows SmartScreen and "blocked" files
 
 An unsigned MSI is a valid installer, but Windows SmartScreen may show
-“Windows protected your PC” and an unknown-publisher warning. No build script
+"Windows protected your PC" and an unknown-publisher warning. No build script
 can guarantee bypassing that reputation system. To distribute without that
 warning you need a trusted Authenticode code-signing certificate (OV or EV) and
 download reputation. The build script will sign the executable and MSI when you
@@ -106,32 +384,124 @@ $env:PDFSTUDIO_SIGN_PASSWORD = "certificate-password"
 
 It uses SHA-256 with an RFC 3161 timestamp server and verifies the signature.
 For public distribution, prefer an EV certificate and submit the installer to
-Microsoft’s reputation process. Without a certificate, users can still run the
+Microsoft's reputation process. Without a certificate, users can still run the
 unsigned installer via **More info → Run anyway**, but that warning cannot be
 removed by the app itself.
 
 ## macOS (.dmg and .pkg)
 
-Build on macOS with Xcode command-line tools. PyInstaller cannot cross-build a
-native Qt/ONNX mac app from Linux.
+Build on macOS with the Xcode command-line tools. PyInstaller cannot cross-build
+a native Qt/ONNX mac app from Linux.
+
+macOS runs on two CPU architectures, and a PyInstaller bundle cannot serve both
+at once: the Python interpreter, Qt, ONNX Runtime, PyMuPDF and OpenCV are all
+downloaded as architecture-specific wheels. The build script therefore builds
+the application once per architecture and can combine the two builds into a
+single universal2 installer.
+
+| Architecture | Macs | Build command |
+| --- | --- | --- |
+| `x86_64` | Intel | `./packaging/macos/build_macos.sh --arch x86_64` |
+| `arm64` | Apple Silicon (M1 and later) | `./packaging/macos/build_macos.sh --arch arm64` |
+| `universal2` | Both, in one file | `./packaging/macos/build_macos.sh --arch universal2` |
+| `host` | The Mac you are on | `./packaging/macos/build_macos.sh` |
+
+The script accepts a comma-separated list, so `--arch x86_64,arm64` builds both
+native bundles.
+
+### Building both architectures
+
+Building `x86_64` on an Apple Silicon Mac needs Rosetta 2:
+
+```bash
+softwareupdate --install-rosetta
+```
+
+Rosetta translates the whole build — the Python interpreter, pip, PyInstaller
+and the Tesseract compilation — so the wheels that pip resolves are the x86_64
+ones. You need an x86_64 Python interpreter for this; the universal2 installer
+from python.org provides one.
+
+Building `arm64` on an Intel Mac is not possible, because Apple Silicon cannot
+be emulated. To produce the universal2 bundle, build the two native bundles on
+their own machines and copy them into `build/macos/x86_64` and
+`build/macos/arm64`, then run `--arch universal2`.
+
+The GitHub Actions workflow does exactly this: `macos-13` builds the Intel
+bundle, `macos-14` builds the Apple Silicon bundle, and a third job combines
+them with `lipo`.
+
+### Prerequisites
+
+- Python 3.11 or newer for the target architecture
+- Xcode command-line tools (`codesign`, `hdiutil`, `pkgbuild`, `productbuild`)
+- Homebrew and a C/C++ toolchain for the bundled Tesseract build
 
 ```bash
 cd "/path/to/pdf studio"
-.venv/bin/pip install -e ".[dev]" pyinstaller
 chmod +x packaging/macos/build_macos.sh
-./packaging/macos/build_macos.sh
+./packaging/macos/build_macos.sh --arch arm64
 ```
 
-Outputs:
+The script creates a separate virtual environment per architecture
+(`.venv` for the host, `.venv-macos-<arch>` for the others), because a virtual
+environment belongs to exactly one architecture.
+
+### Outputs
 
 ```text
-dist/PDF Studio.app
-dist/pdfstudio.dmg
-dist/pdfstudio.pkg
+dist/pdfstudio_0.1.0_x64.dmg
+dist/pdfstudio_0.1.0_x64.pkg
+dist/pdfstudio_0.1.0_arm64.dmg
+dist/pdfstudio_0.1.0_arm64.pkg
+dist/pdfstudio_0.1.0_universal2.dmg
+dist/pdfstudio_0.1.0_universal2.pkg
+dist/pdfstudio.dmg          (alias for the host architecture)
+dist/pdfstudio.pkg          (alias for the host architecture)
 ```
 
 The `.app` bundle contains the full runtime and its icon. The DMG includes an
-Applications shortcut; the PKG installs the app into `/Applications`.
+Applications shortcut; the PKG installs the app into `/Applications` through a
+proper installer window with a title, a welcome message and a summary. The
+legal documents (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES` and the terms,
+privacy notice, licensing policy and dependency inventory) are placed in
+`PDF Studio.app/Contents/Resources/legal/`, because AGPL-3.0 sections 4 and 6
+require the licence and the Corresponding Source offer to reach every
+recipient of the object code, and Apache-2.0, LGPL-3.0 and the BSD licences
+require their text to be distributed with the binary.
+
+### The universal2 merge
+
+`packaging/macos/merge_universal2.py` combines the two native bundles. Every
+Mach-O image is merged with `lipo`; everything else (Python sources,
+byte-code, ONNX models, trained data, icons, legal documents) is identical on
+both sides and is copied once.
+
+The merge fails loudly when a native library exists for only one
+architecture, because such a file cannot be represented in a universal binary
+and would silently break the application on the other Mac.
+
+### Verifying the bundle
+
+Every build is verified before the installer is produced. The verification
+checks the files that actually have to be in the bundle — the Python runtime
+and standard library, PySide6 and the Qt platform plugin, PyMuPDF, ONNX
+Runtime, the RapidOCR models, Pillow, the Office export libraries, the
+bundled Tesseract runtime with its English language data, and the legal
+documents — and then runs the frozen executable to confirm it starts.
+
+```bash
+python packaging/verify_bundle.py "PDF Studio.app" --smoke-test --expect-arch universal2
+```
+
+The check runs on the other platforms too, which is how the Linux package and
+the Windows installer are validated:
+
+```bash
+python packaging/verify_bundle.py dist/pdfstudio --smoke-test
+```
+
+### Signing and notarization
 
 For distribution, set the Developer ID identities:
 
@@ -139,16 +509,11 @@ For distribution, set the Developer ID identities:
 export PDFSTUDIO_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 export PDFSTUDIO_INSTALLER_IDENTITY="Developer ID Installer: Your Name (TEAMID)"
 export PDFSTUDIO_NOTARY_PROFILE="notarytool-keychain-profile"
-./packaging/macos/build_macos.sh
+./packaging/macos/build_macos.sh --arch arm64
 ```
 
 Without these, the build is ad-hoc signed and macOS Gatekeeper may require
 Control-click → Open on first launch. Notarization cannot be performed on Linux.
-
-**No macOS `.dmg` or `.pkg` is present in this Linux workspace.** A genuine
-native macOS application cannot be assembled by PyInstaller on Linux; the
-included macOS script and GitHub Actions job produce it on macOS. Do not use a
-renamed Linux or Windows bundle as a macOS installer.
 
 ## Current artifacts
 
@@ -157,26 +522,108 @@ The Linux and Windows artifacts built in this workspace are:
 ```text
 dist/pdfstudio.deb
 dist/pdfstudio_0.1.0_amd64.deb
+dist/pdfstudio.tar.gz
+dist/pdfstudio_0.1.0_amd64.tar.gz
+dist/pdfstudio.tar.xz
+dist/pdfstudio_0.1.0_amd64.tar.xz
 dist/pdfstudio.msi
 dist/pdfstudio_0.1.0_x64.msi
 ```
 
-The MSI was built from a self-contained Windows PyInstaller bundle and installed
-successfully in a clean Wine prefix; its OCR engine was exercised against the
-sample scan. The MSVC C++ runtime is copied beside the executable and beside the
-native PyMuPDF/ONNX Runtime/OpenCV modules, so a clean Windows machine does not
-need the Visual C++ redistributable either. The `.deb` payload was extracted and
-its frozen executable started successfully. Neither installer requires Python
-or Tesseract on the target machine.
+The MSI was built on Linux: a Windows Python ran under Wine to freeze the
+application, and the native msitools WiX compiler (`wixl`) compiled the
+installer. It was then installed successfully in a Wine prefix; its OCR engine
+was exercised against the sample scan, and the installed application started
+from `C:\Program Files\PDF Studio`. The MSVC C++ runtime is copied beside the
+executable and beside the native PyMuPDF/ONNX Runtime/OpenCV modules, so a
+clean Windows machine does not need the Visual C++ redistributable either.
+
+The `.deb` payload was extracted and its frozen executable started
+successfully. The package itself was installed with `dpkg -i` in a plain
+Ubuntu container that has no X11, no XCB, no Wayland and no OpenGL packages,
+and the installed application started there as well. The package depends on
+`libc6` only; every other library is inside `/opt/pdfstudio`.
+
+Neither installer requires Python or Tesseract on the target machine.
 
 SHA-256 checksums for the current files are in `dist/SHA256SUMS`.
 
+**No macOS `.dmg` or `.pkg` is present in this Linux workspace.** A genuine
+native macOS application cannot be assembled by PyInstaller on Linux; the
+included macOS script and GitHub Actions jobs produce it on macOS, one job per
+CPU architecture. Do not use a renamed Linux or Windows bundle as a macOS
+installer.
+
 ## CI
 
-`.github/workflows/build-installers.yml` builds the .deb, .msi, .dmg, and .pkg on
-their native GitHub Actions runners. Release tagging or manual dispatch uploads
-the four artifacts. Signing secrets must be wired into the workflow for
-production releases.
+`.github/workflows/build-installers.yml` builds the `.deb`, the `.msi`, and the
+macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
+
+| Job | Runner | Produces |
+| --- | --- | --- |
+| `linux-deb` | `ubuntu-24.04` | `pdfstudio_0.1.0_amd64.deb`, the portable archives |
+| `windows-msi` | `windows-2022` | `pdfstudio_0.1.0_x64.msi` |
+| `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.0_x64.msi` (check, not published) |
+| `macos-arm64` | `macos-14` | `pdfstudio_0.1.0_arm64.dmg`, `.pkg` |
+| `macos-x64` | `macos-13` | `pdfstudio_0.1.0_x64.dmg`, `.pkg` |
+| `macos-universal2` | `macos-14` | `pdfstudio_0.1.0_universal2.dmg`, `.pkg` |
+| `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
+
+The `windows-msi-linux` job runs on every tag as a check that the Windows
+bundle can be produced without a Windows machine. Its installer is not merged
+into the release: it carries the same file names as the native installer, and
+only one Windows installer is published. The checksum file is written once, by
+the `release` job, so that the downloads are described by a single list.
+
+Release tagging or manual dispatch uploads the artifacts. The `release` job
+publishes them as a real GitHub Release with the checksums and the generated
+release notes. Signing secrets must be wired into the workflow for production
+releases.
+
+## Checking that an installer is self-contained
+
+`packaging/verify_bundle.py` is the tool that backs the promise that a user
+needs nothing but the installer. It accepts a macOS `.app`, a PyInstaller
+one-folder output, the payload root of an extracted `.deb`, or the payload root
+of an extracted MSI:
+
+```bash
+python packaging/verify_bundle.py "PDF Studio.app" --smoke-test
+python packaging/verify_bundle.py /path/to/extracted/deb/opt/pdfstudio
+```
+
+The exit status is 0 only when every required component is present, so the
+build scripts can use it as a gate.
+
+The bundled Tesseract runtime is optional for a developer bundle, because the
+application also works with a Tesseract installed on the machine. A released
+installer must carry it, so the release builds pass `--require-tesseract`,
+which turns the OCR runtime and the English language data into required
+components:
+
+```bash
+python packaging/verify_bundle.py dist/pdfstudio --smoke-test --require-tesseract
+```
+
+On Linux it also walks the bundle the way the dynamic loader would and checks
+that every library the files need is really inside the bundle. `ldd` is not
+enough for that: it resolves the libraries against the machine the check runs
+on, so a bundle that only works because the build host has the XCB libraries
+installed would pass it.
+
+## Checksums and release notes
+
+`dist/SHA256SUMS` has to be regenerated whenever an installer is rebuilt. A
+stale checksum file is worse than no checksum file at all, because it makes a
+perfectly good download look tampered with.
+
+```bash
+python packaging/write_checksums.py
+python packaging/write_release_notes.py
+```
+
+Both scripts are run by the build scripts and by the release job in the
+continuous-integration workflow.
 
 ## Function coverage
 
@@ -188,12 +635,14 @@ The frozen application includes:
 - `pdf2docx`, `python-docx`, `openpyxl`, and `python-pptx` for Office import and
   export
 - Pillow/image import/export support
+- A native Tesseract 5.5.1 runtime with English language data
 
 External tools remain optional by design:
 
 - Tesseract is not required on any platform. The bundled RapidOCR engine provides
-  local OCR out of the box. Tesseract is only an optional higher-accuracy backend
-  when its command, language data, and Python wrapper are present.
+  local OCR out of the box, and the bundled Tesseract runtime provides the
+  higher-accuracy backend. A system Tesseract is only used when the bundled one
+  is absent.
 - LibreOffice is optional for Office-to-PDF conversion. When present it is used
   for higher-fidelity Office import; without it, the built-in converter handles
   DOCX, XLSX, PPTX, text, HTML, and images. Legacy DOC/XLS/PPT/ODT/ODS/ODP/RTF

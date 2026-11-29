@@ -1,3 +1,20 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """Application window: documents, tabs, modes, tools, tasks and search.
 
 This module owns application-level behaviour. It talks to documents through
@@ -69,7 +86,12 @@ from pdf_studio.services.document_import import (
     can_import,
     import_to_pdf,
 )
-from pdf_studio.services.ocr import ocr_available, ocr_engine_label, ocr_pdf_copy
+from pdf_studio.services.ocr import (
+    ocr_available,
+    ocr_engine_label,
+    ocr_pdf_copy,
+    recognise_pages,
+)
 from pdf_studio.services.office_export import (
     pdf_to_docx,
     pdf_to_html,
@@ -95,6 +117,7 @@ from pdf_studio.ui.dialogs import (
     HeaderFooterDialog,
     ImagesToPdfDialog,
     ImportPdfDialog,
+    LegalDialog,
     MergeDialog,
     MetadataDialog,
     NoteDialog,
@@ -363,10 +386,14 @@ class MainWindow(QMainWindow):
         self.act_compress = self._action("Compress a copy…", self.compress_copy)
         self.act_protect = self._action("Protect a copy…", self.protect_copy)
         self.act_ocr = self._action("OCR scanned PDF…", self.ocr_document)
+        self.act_ocr_document = self._action(
+            "Recognise text in this document…", self.ocr_document_in_session
+        )
         self.act_office = self._action("Convert Office file…", self.convert_office)
         self.act_compare = self._action("Compare PDFs…", self.compare_documents)
 
         self.act_shortcuts = self._action("Keyboard shortcuts", self.show_shortcuts)
+        self.act_legal = self._action("Legal & licences…", self.show_legal)
         self.act_about = self._action("About PDF Studio", self.show_about)
         self.act_preferences = self._action("Preferences…", self.preferences)
 
@@ -1724,7 +1751,13 @@ class MainWindow(QMainWindow):
                 "compress", "file-output", "Compress", "Write a smaller copy", self.compress_copy
             )
             toolbar.add_button(
-                "ocr", "scan-text", "OCR", "Add a searchable text layer to a scan",
+                "ocr", "scan-text", "Recognise text",
+                "Read text from scans and add it to this document",
+                self.ocr_document_in_session,
+            )
+            toolbar.add_button(
+                "ocr-copy", "file-output", "OCR copy",
+                "Write a separate searchable copy of a scan",
                 self.ocr_document,
             )
             toolbar.add_button(
@@ -2533,6 +2566,9 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         AboutDialog(self).exec()
 
+    def show_legal(self) -> None:
+        LegalDialog(self).exec()
+
     # ------------------------------------------------------------------ recents
     def remove_recent(self, path: str) -> None:
         try:
@@ -2661,6 +2697,7 @@ class MainWindow(QMainWindow):
         tools_menu.addSeparator()
         tools_menu.addAction(self.act_compress)
         tools_menu.addAction(self.act_protect)
+        tools_menu.addAction(self.act_ocr_document)
         tools_menu.addAction(self.act_ocr)
         tools_menu.addAction(self.act_office)
         tools_menu.addSeparator()
@@ -2675,6 +2712,7 @@ class MainWindow(QMainWindow):
         help_menu = menu.addMenu("Help")
         help_menu.addAction(self.act_shortcuts)
         help_menu.addAction(self.act_preferences)
+        help_menu.addAction(self.act_legal)
         help_menu.addAction(self.act_about)
         # Note: the overflow menu never offers "Maximize / restore window".
         # Maximising belongs to the window itself (native title-bar button,
@@ -2701,6 +2739,7 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_split)
         menu.addAction(self.act_compress)
         menu.addAction(self.act_protect)
+        menu.addAction(self.act_ocr_document)
         menu.addAction(self.act_ocr)
         menu.addAction(self.act_office)
         menu.addSeparator()
@@ -3925,11 +3964,37 @@ class MainWindow(QMainWindow):
 
         self._run_task(job, done)
 
+    def _current_page_index(self, workspace) -> int:
+        """Return the page the user is looking at, as a zero-based index."""
+        try:
+            return max(0, int(workspace.viewer.current_page))
+        except Exception:
+            return 0
+
+    def ocr_document_in_session(self) -> None:
+        """Recognise text in the open document and make it editable.
+
+        This is the in-place OCR workflow: the recognised text becomes part of
+        the document being edited, so a mis-read word can be corrected with
+        click-to-edit and the visible scan is corrected as well.
+        """
+        self._run_ocr_workflow(target=OcrDialog.TARGET_DOCUMENT)
+
     def ocr_document(self) -> None:
+        self._run_ocr_workflow(target=OcrDialog.TARGET_COPY)
+
+    def _run_ocr_workflow(self, *, target: str = OcrDialog.TARGET_DOCUMENT) -> None:
         workspace = self._ensure_document("Choose a scanned PDF for OCR")
         if workspace is None:
             return
-        dialog = OcrDialog(self.settings, self)
+        current_page = self._current_page_index(workspace)
+        dialog = OcrDialog(
+            self.settings,
+            self,
+            session=workspace.session,
+            current_page=current_page,
+            target=target,
+        )
         if dialog.exec() != QDialog.Accepted:
             return
         options = dialog.values()
@@ -3937,6 +4002,9 @@ class MainWindow(QMainWindow):
         language = str(options["language"])
         dpi = int(options["dpi"])
         force = bool(options["force"])
+        target = str(options.get("target", target))
+        scope = str(options.get("scope", OcrDialog.SCOPE_DETECTED))
+        pages = options.get("pages") or []
         engine_label = ocr_engine_label(preference)
         if not ocr_available(preference) or not engine_label:
             if preference == "tesseract" and ocr_available("rapidocr"):
@@ -3978,6 +4046,11 @@ class MainWindow(QMainWindow):
         self.settings.set("ocr/engine", preference)
         self.settings.set("ocr/dpi", dpi)
         self.settings.sync()
+        if target == OcrDialog.TARGET_DOCUMENT:
+            self._ocr_in_session(
+                workspace, preference, language, dpi, force, scope, pages
+            )
+            return
         stem = Path(workspace.session.display_name).stem or "document"
         default = str(Path(self._file_dir()) / f"{stem}_ocr.pdf")
         output, _ = QFileDialog.getSaveFileName(
@@ -4021,6 +4094,64 @@ class MainWindow(QMainWindow):
             if self.open_path(output_path) is not None:
                 self._set_mode("edit")
                 message += " Click any line of text to edit it."
+            self.show_toast(message)
+
+        self._run_task(job, done)
+
+    def _ocr_in_session(
+        self,
+        workspace,
+        preference: str,
+        language: str,
+        dpi: int,
+        force: bool,
+        scope: str,
+        pages: list[int],
+    ) -> None:
+        """Run OCR on the open document so the text can be edited immediately.
+
+        Recognition runs against an immutable snapshot on a background thread,
+        exactly like every other long workflow. The result is then written into
+        the open document on the UI thread, through the document session, so it
+        can be undone and the page is searchable at once.
+        """
+        session = workspace.session
+        if scope == OcrDialog.SCOPE_DETECTED:
+            targets = None
+        elif scope == OcrDialog.SCOPE_ALL:
+            targets = list(range(session.page_count))
+        else:
+            targets = list(pages)
+        if targets is not None and not targets:
+            self._show_error(
+                "No pages selected",
+                "No pages matched the selection. Nothing was recognised.",
+            )
+            return
+        data = self._snapshot(workspace)
+        if data is None:
+            return
+
+        def job(progress):
+            return recognise_pages(
+                data,
+                targets,
+                language=language,
+                dpi=dpi,
+                preference=preference,
+                force=force,
+                progress=progress,
+            )
+
+        def done(recognition):
+            inserted = session.apply_ocr_recognition(recognition)
+            pages_done = len(recognition.pages)
+            message = (
+                f"Recognised {inserted} line{'s' if inserted != 1 else ''} on "
+                f"{pages_done} page{'s' if pages_done != 1 else ''}. "
+                "Click any line in Edit mode to correct it."
+            )
+            self._set_mode("edit")
             self.show_toast(message)
 
         self._run_task(job, done)

@@ -8,8 +8,20 @@ version = "0.1.0"
 description = "An all-in-one, local-first desktop PDF workspace."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "LicenseRef-Proprietary"
-authors = [{ name = "PDF Studio" }]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Sandeep Lohani" }]
+keywords = ["pdf", "editor", "ocr", "pyside6", "desktop", "local-first"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business",
+    "Topic :: Utilities",
+]
 dependencies = [
     # Qt 6.12.0 has a Wayland dialog raster regression on this target; keep the
     # last validated Qt release until a fixed version can be tested end to end.
@@ -30,7 +42,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-qt>=4", "pyflakes>=3.2"]
+dev = [
+    "pytest>=8",
+    "pytest-qt>=4",
+    "pyflakes>=3.2",
+    # The packaging tools unpack the MSYS2 packages with zstd, which a default
+    # Windows machine does not provide.
+    "zstandard>=0.22",
+]
 
 [project.scripts]
 pdf-studio = "pdf_studio.main:main"

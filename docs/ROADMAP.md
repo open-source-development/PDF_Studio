@@ -4,15 +4,16 @@ PDF Studio is a development preview of a local-first desktop PDF workspace. This
 roadmap separates what is working in the repository from what is planned, what
 depends on an external local tool, and what is deliberately not claimed.
 
-The source product requirements are in `docs/PRODUCT_BLUEPRINT.md`. The current
-implementation boundaries are explained in `docs/ARCHITECTURE.md`.
+The scope of the product is described in the README and the implementation
+boundaries are explained in `docs/ARCHITECTURE.md`.
 
 ## 1. Current position
 
 **Version:** 0.1.0 development preview  
 **Platform tested:** Linux, offscreen Qt test runs and a local display smoke  
 **Distribution:** self-contained Linux `.deb` and Windows `.msi` previews;
-macOS build script/CI pending a native macOS runner
+macOS build script and per-architecture CI jobs in place, pending a native
+macOS runner to produce the artifacts
 
 ### Working now
 
@@ -61,7 +62,7 @@ macOS build script/CI pending a native macOS runner
 - Domain types, engine adapter, document session, error model.
 - Isolated test home and synthetic PDF fixtures.
 - Licensing note for PyMuPDF.
-- Product blueprint, architecture, roadmap, and README.
+- Architecture notes, roadmap, and README.
 
 **Gate:** the application starts, opens a PDF, renders it, and closes without
 modifying the source.
@@ -167,7 +168,9 @@ never presented as complete success.
   Tesseract/LibreOffice enhancements.
 - Windows `.msi` with Start-menu/desktop shortcuts, PDF “Open with” support, and
   an optional Authenticode signing hook.
-- macOS `.dmg`/`.pkg` build script; native macOS build/CI still required.
+- macOS `.dmg`/`.pkg` build script for Intel, Apple Silicon, and universal2
+  bundles; native macOS build/CI still required.
+- Automated self-containment verification that gates every installer build.
 - Clean-machine upgrade, uninstall, and file-association tests.
 - Dependency licence inventory and notices in the installer.
 - Crash diagnostics and privacy controls.
@@ -246,7 +249,6 @@ A feature is not "done" because a dialog exists. It is done when:
 # End-to-end UI smoke with screenshots
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_workflows.py
 
-# Regenerate synthetic fixtures and the extracted blueprint
+# Regenerate the synthetic fixtures
 .venv/bin/python scripts/make_samples.py
-.venv/bin/python scripts/extract_blueprint.py
 ```

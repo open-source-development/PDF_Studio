@@ -1,13 +1,32 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller definition shared by the Linux, Windows and macOS builds.
 
-Build on the target operating system. PyInstaller cannot cross-compile a
-native Qt/ONNX bundle: the Windows MSI must be built on Windows and the macOS
-DMG/PKG on macOS.
+PyInstaller cannot cross-compile a native Qt/ONNX bundle, because the frozen
+application contains architecture-specific native libraries. The Windows bundle
+is therefore frozen by a Windows Python interpreter, which can run under Wine
+on Linux; the macOS bundle has to be frozen on macOS.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +35,18 @@ from PyInstaller.utils.hooks import collect_all
 ROOT = Path(SPECPATH).parent
 SRC = ROOT / "src"
 ASSETS = ROOT / "packaging" / "assets"
+
+# The native Tesseract runtime is staged per platform. The build scripts
+# point PDFSTUDIO_TESSERACT_STAGE at the right directory; without that
+# variable the stage follows the platform, so a plain PyInstaller run on
+# Windows uses the Windows stage instead of the Linux one.
+if "PDFSTUDIO_TESSERACT_STAGE" in os.environ:
+    TESSERACT_STAGE = Path(os.environ["PDFSTUDIO_TESSERACT_STAGE"])
+elif sys.platform == "win32":
+    TESSERACT_STAGE = ROOT / "packaging" / "tesseract" / "stage-win"
+else:
+    TESSERACT_STAGE = ROOT / "packaging" / "tesseract" / "stage"
+
 APP_NAME = "PDF Studio"
 APP_ID = "com.pdfstudio.app"
 VERSION = "0.1.0"
@@ -52,6 +83,42 @@ for package in (
     datas += package_datas
     binaries += package_binaries
     hiddenimports += package_hidden
+
+# The licence, the copyright notice and the third-party notices have to travel
+# with every build. Apache-2.0, LGPL-3.0 and the BSD licences all require their
+# text to be shipped, and AGPL-3.0 requires the licence and the source offer
+# to reach every recipient of the object code, so these files are bundled next
+# to the application.
+for legal_file in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"):
+    legal_path = ROOT / legal_file
+    if legal_path.is_file():
+        datas.append((str(legal_path), "pdf_studio/legal"))
+    else:
+        print(f"warning: {legal_path} is missing; it should ship with the build.")
+
+# The terms, the privacy notice, the licensing policy and the dependency
+# inventory are shipped as well, so that an installed copy explains how the
+# application may be used.
+for legal_file in (
+    "TERMS.md",
+    "PRIVACY.md",
+    "LICENSING.md",
+    "THIRD_PARTY_INVENTORY.md",
+):
+    legal_path = ROOT / "docs" / legal_file
+    if legal_path.is_file():
+        datas.append((str(legal_path), "pdf_studio/legal"))
+
+# The native Tesseract binary is not a Python package, so it is copied into
+# the frozen application directly from the staged tree. The build scripts
+# choose the directory that matches the target platform.
+if TESSERACT_STAGE.is_dir():
+    datas.append((str(TESSERACT_STAGE), "pdf_studio/tesseract"))
+else:
+    print(
+        f"warning: no Tesseract stage at {TESSERACT_STAGE}; the bundle will "
+        f"only find a Tesseract that is installed on the machine."
+    )
 
 if sys.platform == "win32":
     icon_file = str(ASSETS / "pdfstudio.ico")

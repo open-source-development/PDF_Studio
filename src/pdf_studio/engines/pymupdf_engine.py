@@ -1,11 +1,29 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """PyMuPDF engine adapter.
 
 This is the only module in the application that imports the PDF engine. The UI
 and domain layers talk in the plain types from ``pdf_studio.core.types``.
 
-Licensing: PyMuPDF is AGPL-3.0 or commercial. See docs/LICENSE_NOTES.md before
-distributing a closed-source build. The adapter boundary exists so the engine
-can be replaced (for example with PDFium + pypdf) without rewriting the UI.
+Licensing: PyMuPDF is AGPL-3.0 or commercially licensed. PDF Studio uses the
+AGPL-3.0 option and is therefore itself released under AGPL-3.0; see
+docs/LICENSING.md and NOTICE. The adapter boundary exists so the engine can be
+replaced (for example with PDFium + pypdf) without rewriting the UI.
 """
 
 from __future__ import annotations
@@ -27,7 +45,9 @@ from pdf_studio.core.types import (
     LinkInfo,
     Metadata,
     OcrLine,
+    OcrRegion,
     OutlineItem,
+    PageImageInfo,
     PdfSecurityInfo,
     RenderedPage,
     SearchMatch,
@@ -123,6 +143,139 @@ def _builtin_font_for_span(span: dict) -> str:
     return "hebi" if bold and italic else "heit" if italic else "hebo" if bold else "helv"
 
 
+def _block_sort_key(block: dict) -> tuple[float, float]:
+    """Sort key that groups blocks into reading order.
+
+    The vertical position is rounded so blocks that sit on the same line are
+    ordered left to right rather than by a fraction of a point.
+    """
+    bbox = block.get("bbox") or (0.0, 0.0, 0.0, 0.0)
+    try:
+        x0 = float(bbox[0])
+        y0 = float(bbox[1])
+    except (TypeError, ValueError, IndexError):
+        x0 = 0.0
+        y0 = 0.0
+    return round(y0, 1), x0
+
+
+def _reading_order_blocks(page) -> list[dict]:
+    """Return a page's text blocks in reading order.
+
+    A text layer that was added by OCR, or rewritten by an in-place edit, is
+    written into a later content stream, so the raw stream order would place
+    it at the end of the page instead of where it is printed. PyMuPDF's own
+    ``sort=True`` option fixes that but merges neighbouring blocks, which
+    splits rotated text such as a diagonal watermark. Sorting whole blocks
+    here keeps every block intact and still gives the expected order.
+    """
+    blocks: list[dict] = []
+    try:
+        raw = page.get_text("dict")
+    except Exception:
+        return blocks
+    for block in raw.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        if block.get("lines"):
+            blocks.append(block)
+    blocks.sort(key=_block_sort_key)
+    return blocks
+
+
+def _block_text(block: dict) -> list[str]:
+    """Return the text lines of one block."""
+    lines: list[str] = []
+    for line in block.get("lines", []):
+        text = "".join(str(span.get("text", "")) for span in line.get("spans", []))
+        if text:
+            lines.append(text)
+    return lines
+
+
+def _sample_ink_color(page, rect: "fitz.Rect") -> tuple[float, float, float] | None:
+    """Estimate the colour of the ink in a scanned text region.
+
+    Glyph pixels are the darkest part of the region, so the colour of the
+    darkest frequent pixels is the colour the text was printed in. Matching it
+    keeps a corrected word looking like it belongs to the same scan.
+    """
+    try:
+        target = fitz.Rect(rect)
+        if target.is_empty:
+            return None
+        clip = target & page.rect
+        if clip.is_empty:
+            return None
+        pix = page.get_pixmap(
+            matrix=fitz.Matrix(2, 2), clip=clip, alpha=False, colorspace=fitz.csRGB
+        )
+        samples = pix.samples
+        if not samples:
+            return None
+        counts: dict[tuple[int, int, int], int] = {}
+        total = 0
+        step = max(1, pix.n)
+        for index in range(0, len(samples) - 2, step):
+            key = (samples[index], samples[index + 1], samples[index + 2])
+            counts[key] = counts.get(key, 0) + 1
+            total += 1
+        if not counts:
+            return None
+
+        def luminance(key: tuple[int, int, int]) -> float:
+            return 0.2126 * key[0] + 0.7152 * key[1] + 0.0722 * key[2]
+
+        ordered = sorted(counts.items(), key=lambda item: luminance(item[0]))
+        cut = max(1, int(len(ordered) * 0.1))
+        band = ordered[:cut]
+        best = max(band, key=lambda item: item[1])[0]
+        if luminance(best) > 140:
+            return None
+        return best[0] / 255.0, best[1] / 255.0, best[2] / 255.0
+    except Exception:
+        return None
+
+
+def _estimate_bold(page, rect: "fitz.Rect") -> bool:
+    """Guess whether scanned text is bold from its ink coverage.
+
+    Bold strokes cover noticeably more of the glyph box than regular ones.
+    The threshold is deliberately conservative so ordinary body text is not
+    mistaken for a heading.
+    """
+    try:
+        target = fitz.Rect(rect)
+        if target.is_empty:
+            return False
+        clip = target & page.rect
+        if clip.is_empty:
+            return False
+        pix = page.get_pixmap(
+            matrix=fitz.Matrix(2, 2), clip=clip, alpha=False, colorspace=fitz.csRGB
+        )
+        samples = pix.samples
+        if not samples:
+            return False
+        dark = 0
+        total = 0
+        step = max(1, pix.n)
+        for index in range(0, len(samples) - 2, step):
+            luminance = (
+                0.2126 * samples[index]
+                + 0.7152 * samples[index + 1]
+                + 0.0722 * samples[index + 2]
+            )
+            if luminance < 140:
+                dark += 1
+            total += 1
+        if not total:
+            return False
+        return dark / total >= 0.3
+    except Exception:
+        return False
+
+
 def _draw_text_in_rect(
     page,
     rect: "fitz.Rect",
@@ -156,6 +309,123 @@ def _draw_text_in_rect(
         morph=morph,
         overlay=True,
     )
+
+
+# Base-14 and near-identical font names that an OCR text layer is usually
+# written with. A span in one of these on a raster-dominated page is a strong
+# sign that the text was recognised rather than born digital.
+_OCR_BASE_FONTS = frozenset(
+    {
+        "cobi",
+        "cobo",
+        "coit",
+        "cour",
+        "hebi",
+        "hebo",
+        "heit",
+        "helv",
+        "tibi",
+        "tibo",
+        "tiit",
+        "tiro",
+        "zadb",
+        "symbol",
+    }
+)
+
+# Fraction of a page that raster images must cover before it is a scan.
+_SCANNED_COVERAGE = 0.55
+
+
+def _is_base_ocr_font(font_name: str) -> bool:
+    """True when a reported span font is one of the plain base-14 fonts."""
+    name = (font_name or "").strip().lower()
+    if not name:
+        return False
+    if name in _OCR_BASE_FONTS:
+        return True
+    for known in _OCR_BASE_FONTS:
+        if name.startswith(known):
+            return True
+    return name.startswith("arial") or name.startswith("helvetica")
+
+
+def _image_coverage(page) -> float:
+    """Fraction of the page area covered by raster images."""
+    try:
+        page_area = abs(page.rect.get_area())
+        if page_area <= 0:
+            return 0.0
+        covered = 0.0
+        for info in page.get_image_info():
+            bbox = info.get("bbox")
+            if bbox:
+                try:
+                    rect = fitz.Rect(bbox) & page.rect
+                except (TypeError, ValueError):
+                    continue
+                if rect.is_empty or rect.is_infinite:
+                    continue
+                covered += abs(rect.get_area())
+    except Exception:
+        return 0.0
+    return min(1.0, covered / page_area)
+
+
+def _sample_background_color(page, rect: "fitz.Rect") -> tuple[float, float, float]:
+    """Estimate the paper colour behind a region so an edit can cover the scan.
+
+    The most common colour in the region is the background, because glyphs
+    cover only a minority of the area. When the page has a dark background the
+    brightest frequent colour is used instead, so the patch blends in.
+    """
+    fallback = (1.0, 1.0, 1.0)
+    try:
+        target = fitz.Rect(rect)
+        if target.is_empty:
+            return fallback
+        band = fitz.Rect(
+            target.x0,
+            target.y0 - target.height * 0.35,
+            target.x1,
+            target.y0 - 0.5,
+        )
+        if band.is_empty or band.height <= 0:
+            band = target
+        clip = band & page.rect
+        if clip.is_empty:
+            return fallback
+        pix = page.get_pixmap(
+            matrix=fitz.Matrix(2, 2), clip=clip, alpha=False, colorspace=fitz.csRGB
+        )
+        samples = pix.samples
+        if not samples:
+            return fallback
+        counts: dict[tuple[int, int, int], int] = {}
+        total = 0
+        step = max(1, pix.n)
+        for index in range(0, len(samples) - 2, step):
+            key = (samples[index], samples[index + 1], samples[index + 2])
+            counts[key] = counts.get(key, 0) + 1
+            total += 1
+        if not counts:
+            return fallback
+        ranked = sorted(counts.items(), key=lambda item: item[1], reverse=True)
+        threshold = max(1, int(total * 0.04))
+    except Exception:
+        return fallback
+    try:
+        candidates = [key for key, count in ranked if count >= threshold]
+        if not candidates:
+            candidates = [ranked[0][0]]
+
+        def luminance(key: tuple[int, int, int]) -> float:
+            return 0.2126 * key[0] + 0.7152 * key[1] + 0.0722 * key[2]
+
+        best = max(candidates, key=luminance)
+        return best[0] / 255.0, best[1] / 255.0, best[2] / 255.0
+    except Exception:
+        return fallback
 
 
 class PdfEngineDocument:
@@ -214,6 +484,20 @@ class PdfEngineDocument:
         if self._doc.page_count == 0:
             self._doc.close()
             raise PdfCorrupt("The document has no pages.")
+
+        # Region of every OCR line added in this session, keyed by page. It
+        # lets a later text edit correct the visible scan instead of only the
+        # invisible text layer.
+        self._ocr_regions: dict[int, list[OcrRegion]] = {}
+
+        # One cached page object per index, so an annotation reference stays
+        # valid after the page object is handed out.
+        self._pages_cache: dict[int, object] = {}
+
+        # Strong references to the annotations currently held by the UI,
+        # together with the page that owns them. PyMuPDF binds an annotation
+        # to a weak reference to its page, so both have to stay alive.
+        self._annot_refs: dict[int, tuple[object, object]] = {}
 
     # ------------------------------------------------------------------ basics
     def close(self) -> None:
@@ -393,10 +677,20 @@ class PdfEngineDocument:
             raise PdfOperationError(f"Could not extract text from page {page + 1}: {exc}") from exc
 
     def page_text(self, page: int) -> str:
+        """Return the page's text in reading order.
+
+        The blocks are sorted by position rather than by the order they appear
+        in the content stream, so an OCR layer that was written last still
+        comes out where it is printed.
+        """
         try:
-            return self._doc[page].get_text("text")
+            p = self._doc[page]
         except Exception as exc:
             raise PdfOperationError(f"Could not extract text: {exc}") from exc
+        lines: list[str] = []
+        for block in _reading_order_blocks(p):
+            lines.extend(_block_text(block))
+        return "\n".join(lines)
 
     def page_html(self, page: int) -> str:
         """Return a positioned HTML fragment for one page's text."""
@@ -476,11 +770,17 @@ class PdfEngineDocument:
 
     # ------------------------------------------------------------ annotations
     def annotations(self, page: int | None = None) -> list[AnnotationInfo]:
-        pages = [self._doc[page]] if page is not None else list(self._doc)
-        base = page or 0
+        if page is not None:
+            pages = [self._page(page)]
+            base = page
+        else:
+            pages = [self._page(index) for index in range(self.page_count)]
+            base = 0
         out: list[AnnotationInfo] = []
         for offset, p in enumerate(pages):
             pno = base + offset
+            if p is None:
+                continue
             try:
                 annots = p.annots()
                 if not annots:
@@ -489,7 +789,12 @@ class PdfEngineDocument:
                     try:
                         type_id = int(annot.type[0])
                         type_name = ANNOTATION_TYPE_NAMES.get(type_id, annot.type[1] or "Annotation")
-                        if type_id in (1, 15, 19, 25):  # links, popups, widgets, redaction commands
+                        # Links (1) and widgets (19) are page furniture
+                        # rather than review markup, and redaction
+                        # commands (14) are not drawn annotations.
+                        # Ink drawings are 15 in PyMuPDF's numbering and
+                        # must not be filtered out.
+                        if type_id in (1, 14, 19):
                             continue
                         info = annot.info or {}
                         colors = annot.colors or {}
@@ -523,13 +828,53 @@ class PdfEngineDocument:
         return None
 
     def _annot_by_xref(self, page: int, xref: int):
-        annots = self._doc[page].annots()
-        if not annots:
+        """Load the annotation with ``xref`` from ``page``.
+
+        ``page.annots()`` yields annotations without a parent link, and
+        PyMuPDF refuses to delete those ("Annot is not bound to a page").
+        ``load_annot`` attaches the owning page, so the annotation can be
+        edited and deleted.
+
+        The owning page must stay alive for as long as the annotation does:
+        PyMuPDF binds ``annot.parent`` to a weak reference to that page
+        object, and ``Document.__getitem__`` hands out a fresh page on every
+        call.  The page is therefore kept alive by the engine and reused for
+        every annotation operation on it.
+        """
+        page_obj = self._page(page)
+        if page_obj is None:
             return None
-        for annot in annots:
-            if int(annot.xref) == int(xref):
-                return annot
-        return None
+        try:
+            annot = page_obj.load_annot(int(xref))
+        except Exception:
+            return None
+        if not annot:
+            return None
+        # Keep a strong reference so the page (and with it the annotation's
+        # parent link) is not collected while the caller works with it.
+        self._annot_refs[page] = (page_obj, annot)
+        return annot
+
+    def _page(self, page: int):
+        """Return a stable page object for ``page``.
+
+        ``Document.__getitem__`` creates a new page object on every call, and
+        a page object carries the annotation cache that PyMuPDF needs to
+        resolve an annotation back to its page.  Reusing one page object per
+        index keeps those references valid.
+        """
+        try:
+            page_obj = self._pages_cache.get(page)
+        except AttributeError:  # pragma: no cover - defensive
+            self._pages_cache = {}
+            page_obj = None
+        if page_obj is None:
+            try:
+                page_obj = self._doc[page]
+            except Exception:
+                return None
+            self._pages_cache[page] = page_obj
+        return page_obj
 
     def add_markup(
         self,
@@ -620,7 +965,9 @@ class PdfEngineDocument:
         border: tuple[float, float, float] = (0.78, 0.75, 0.69),
     ) -> AnnotationInfo:
         try:
-            p = self._doc[page]
+            p = self._page(page)
+            if p is None:
+                raise PdfOperationError(f"The page {page} does not exist.")
             r = fitz.Rect(rect)
             if r.is_empty or not r.is_valid:
                 raise PdfOperationError("Text box is too small.")
@@ -689,7 +1036,9 @@ class PdfEngineDocument:
         width: float = 1.5,
     ) -> AnnotationInfo:
         try:
-            p = self._doc[page]
+            p = self._page(page)
+            if p is None:
+                raise PdfOperationError(f"The page {page} does not exist.")
             r = fitz.Rect(rect)
             if r.is_empty:
                 raise PdfOperationError("The shape is too small.")
@@ -704,6 +1053,79 @@ class PdfEngineDocument:
         except Exception as exc:
             raise PdfOperationError(f"Could not add shape: {exc}") from exc
 
+    def add_shape(
+        self,
+        page: int,
+        rect: Sequence[float],
+        kind: str = "rectangle",
+        *,
+        color: tuple[float, float, float] = (0.85, 0.33, 0.26),
+        author: str = "You",
+        width: float = 1.5,
+    ) -> AnnotationInfo:
+        """Add a rectangle, ellipse, line or arrow annotation.
+
+        ``rect`` holds the bounding box ``[x0, y0, x1, y1]``.  Lines and
+        arrows run from the top-left to the bottom-right corner of that box.
+        """
+        try:
+            p = self._page(page)
+            if p is None:
+                raise PdfOperationError(f"The page {page} does not exist.")
+            r = fitz.Rect(rect)
+            if r.is_empty:
+                raise PdfOperationError("The shape is too small.")
+            shape = str(kind).lower()
+            if shape == "ellipse":
+                annot = p.add_circle_annot(r)
+            elif shape in ("line", "arrow"):
+                annot = p.add_line_annot(
+                    fitz.Point(r.x0, r.y0), fitz.Point(r.x1, r.y1)
+                )
+                if shape == "arrow":
+                    self._set_arrow_head(annot)
+            elif shape == "rectangle":
+                annot = p.add_rect_annot(r)
+            else:
+                raise PdfOperationError(f"Unknown shape type: {kind}")
+            annot.set_colors(stroke=color)
+            annot.set_border(width=width)
+            annot.set_info(title=author)
+            annot.update()
+            return self._annot_info(p, page, annot)
+        except PdfError:
+            raise
+        except Exception as exc:
+            raise PdfOperationError(f"Could not add the shape: {exc}") from exc
+
+    @staticmethod
+    def _set_arrow_head(annot) -> None:
+        """Give a line annotation an arrow head at its end point.
+
+        PyMuPDF renamed the line-ending constants in 2.0: the old
+        ``PDF_ARROW_END`` became ``PDF_ANNOT_LE_OPEN_ARROW``.  Both spellings
+        are tried so the studio works on either generation.
+        """
+        for name in ("PDF_ANNOT_LE_OPEN_ARROW", "PDF_ARROW_END"):
+            code = getattr(fitz, name, None)
+            if code is None:
+                continue
+            try:
+                annot.set_line_ends(ends=code)
+                return
+            except Exception:
+                continue
+        # Older PyMuPDF builds expose the constant on the module but not the
+        # keyword-only ``ends`` argument.
+        code = getattr(fitz, "PDF_ARROW_END", None)
+        if code is not None:
+            try:
+                annot.set_line_ends(None, code)
+                return
+            except Exception:
+                pass
+        # Arrow heads are cosmetic; a plain line is better than a failure.
+
     def add_ink(
         self,
         page: int,
@@ -714,7 +1136,9 @@ class PdfEngineDocument:
         width: float = 1.6,
     ) -> AnnotationInfo:
         try:
-            p = self._doc[page]
+            p = self._page(page)
+            if p is None:
+                raise PdfOperationError(f"The page {page} does not exist.")
             clean = [[(float(x), float(y)) for x, y in stroke] for stroke in strokes if len(stroke) > 1]
             if not clean:
                 raise PdfOperationError("Draw a stroke first.")
@@ -845,7 +1269,13 @@ class PdfEngineDocument:
             annot = self._annot_by_xref(page, xref)
             if annot is None:
                 raise PdfOperationError("The annotation no longer exists.")
-            self._doc[page].delete_annot(annot)
+            # The page that owns the annotation must be the one that deletes
+            # it, otherwise MuPDF cannot resolve the annotation's page.
+            page_obj = self._page(page)
+            if page_obj is None:
+                raise PdfOperationError("The page no longer exists.")
+            page_obj.delete_annot(annot)
+            self._annot_refs.pop(page, None)
         except PdfError:
             raise
         except Exception as exc:
@@ -878,6 +1308,44 @@ class PdfEngineDocument:
         except Exception as exc:
             raise PdfOperationError(f"Could not render page {page + 1} for OCR: {exc}") from exc
 
+    def page_image_info(self, page: int) -> PageImageInfo:
+        """Describe what a page is made of, so OCR can be targeted.
+
+        A page is treated as a scan when raster images cover most of it. That
+        is the signal a real editor uses to decide whether a page needs OCR,
+        instead of guessing from the character count alone.
+        """
+        try:
+            p = self._doc[page]
+            images = p.get_image_info()
+            coverage = _image_coverage(p)
+            try:
+                text = p.get_text("text") or ""
+            except Exception:
+                text = ""
+            chars = len(" ".join(text.split()))
+        except Exception as exc:
+            raise PdfOperationError(f"Could not inspect page {page + 1}: {exc}") from exc
+        return PageImageInfo(
+            image_count=len(images),
+            coverage=coverage,
+            text_chars=chars,
+            has_text=chars > 0,
+            scanned=coverage >= _SCANNED_COVERAGE,
+        )
+
+    def pages_needing_ocr(self) -> list[int]:
+        """Page indexes that hold a scan with no searchable text layer."""
+        pages: list[int] = []
+        for index in range(self.page_count):
+            try:
+                info = self.page_image_info(index)
+            except PdfError:
+                continue
+            if info.needs_ocr:
+                pages.append(index)
+        return pages
+
     def insert_ocr_lines(self, page: int, lines: Sequence[OcrLine]) -> int:
         """Place recognised lines as invisible, searchable text.
 
@@ -886,11 +1354,15 @@ class PdfEngineDocument:
         because it is bundled, small to embed, and covers Latin, Cyrillic and
         CJK text without shipping an extra font file. Render mode 3 keeps the
         added text invisible.
+
+        The page-space region of every inserted line is remembered so a later
+        edit can correct the visible scan, not just the invisible text.
         """
         try:
             p = self._doc[page]
             rect = p.rect
             inserted = 0
+            regions: list[OcrRegion] = []
             for line in lines:
                 text = " ".join(str(line.text).split())
                 if not text:
@@ -935,10 +1407,74 @@ class PdfEngineDocument:
                     morph=morph,
                     overlay=True,
                 )
+                regions.append(
+                    OcrRegion(
+                        text=text,
+                        rect=(x0, y0, x1, y1),
+                        confidence=float(line.confidence or 0.0),
+                        source="image",
+                    )
+                )
                 inserted += 1
+            if inserted:
+                existing = self._ocr_regions.get(page, [])
+                self._ocr_regions[page] = existing + regions
             return inserted
         except Exception as exc:
             raise PdfOperationError(f"OCR text layer failed on page {page + 1}: {exc}") from exc
+
+    def ocr_regions(self, page: int) -> list[OcrRegion]:
+        """Regions recognised by an OCR run in this session, for one page."""
+        return list(self._ocr_regions.get(page, []))
+
+    def clear_ocr_regions(self, page: int | None = None) -> None:
+        """Forget tracked OCR regions, for example after a structural edit."""
+        if page is None:
+            self._ocr_regions.clear()
+            return
+        self._ocr_regions.pop(page, None)
+
+    def _ocr_correction_target(
+        self, page: int, bbox: tuple[float, float, float, float], font_name: str
+    ) -> OcrRegion | None:
+        """Return the OCR region a span belongs to, when it can be corrected.
+
+        Two signals are accepted:
+
+        * an explicit region recorded by an OCR run in this session; and
+        * a base-14 font on a raster-dominated page, which means the text is an
+          invisible OCR layer rather than real born-digital text.
+
+        The second signal is what lets a document that was saved and reopened
+        still be corrected, without storing extra metadata in the file.
+        """
+        try:
+            self._doc[page]
+        except Exception:
+            return None
+        rect = fitz.Rect(bbox)
+        if rect.is_empty:
+            return None
+        for region in self._ocr_regions.get(page, []):
+            area = fitz.Rect(region.rect)
+            if area.is_empty:
+                continue
+            if area.contains(rect) or area.intersects(rect):
+                return region
+        try:
+            if not _is_base_ocr_font(font_name):
+                return None
+            info = self.page_image_info(page)
+        except PdfError:
+            return None
+        if not info.scanned:
+            return None
+        return OcrRegion(
+            text="",
+            rect=(rect.x0, rect.y0, rect.x1, rect.y1),
+            confidence=0.0,
+            source="inferred",
+        )
 
     # ------------------------------------------------------------------- forms
     def form_fields(self) -> list[FormFieldInfo]:
@@ -1159,10 +1695,23 @@ class PdfEngineDocument:
             raise PdfOperationError(f"Could not remove attachment: {exc}") from exc
 
     # ---------------------------------------------------------------- page ops
+    def _invalidate_pages(self) -> None:
+        """Drop the cached page objects after the page tree changed.
+
+        A cached page object refers to the page tree as it was when it was
+        loaded, so it must not survive a delete, move or reorder.
+        """
+        self._pages_cache.clear()
+        self._annot_refs.clear()
+
     def rotate_page(self, page: int, delta: int) -> None:
         try:
-            p = self._doc[page]
+            p = self._page(page)
+            if p is None:
+                raise PdfOperationError(f"The page {page} does not exist.")
             p.set_rotation((int(p.rotation) + int(delta)) % 360)
+        except PdfError:
+            raise
         except Exception as exc:
             raise PdfOperationError(f"Could not rotate page: {exc}") from exc
 
@@ -1174,26 +1723,35 @@ class PdfEngineDocument:
         try:
             for pno in sorted(set(pages), reverse=True):
                 self._doc.delete_page(pno)
+            self._invalidate_pages()
         except Exception as exc:
             raise PdfOperationError(f"Could not delete pages: {exc}") from exc
 
     def move_page(self, source: int, target: int) -> None:
         try:
             self._doc.move_page(source, target)
+            self._invalidate_pages()
         except Exception as exc:
             raise PdfOperationError(f"Could not move page: {exc}") from exc
 
     def reorder_pages(self, order: Sequence[int]) -> None:
         if sorted(order) != list(range(self.page_count)):
             raise PdfOperationError("The page order is invalid.")
+        target = [int(index) for index in order]
+        if target == list(range(self.page_count)):
+            return
         try:
-            self._doc.select(list(order))
+            # ``Document.select`` rebuilds the page tree.  The page objects
+            # are therefore stale afterwards and must not be reused.
+            self._doc.select(target)
+            self._invalidate_pages()
         except Exception as exc:
             raise PdfOperationError(f"Could not reorder pages: {exc}") from exc
 
     def duplicate_page(self, page: int) -> None:
         try:
             self._doc.copy_page(page, page + 1)
+            self._invalidate_pages()
         except Exception as exc:
             raise PdfOperationError(f"Could not duplicate page: {exc}") from exc
 
@@ -1204,6 +1762,7 @@ class PdfEngineDocument:
             else:
                 w, h = 595, 842
             self._doc.new_page(pno=at, width=w, height=h)
+            self._invalidate_pages()
         except Exception as exc:
             raise PdfOperationError(f"Could not insert a blank page: {exc}") from exc
 
@@ -1214,6 +1773,7 @@ class PdfEngineDocument:
                     if not password or not source.authenticate(password):
                         raise PdfPasswordRequired("The inserted PDF requires a password.")
                 self._doc.insert_pdf(source, start_at=at)
+            self._invalidate_pages()
         except PdfError:
             raise
         except Exception as exc:
@@ -1255,7 +1815,7 @@ class PdfEngineDocument:
         """Return the text span at a page-space point, if one is there."""
         try:
             p = self._doc[page]
-            for block in p.get_text("dict").get("blocks", []):
+            for block in _reading_order_blocks(p):
                 if block.get("type") != 0:
                     continue
                 for line in block.get("lines", []):
@@ -1278,6 +1838,7 @@ class PdfEngineDocument:
                             font=_builtin_font_for_span(span),
                             size=size,
                             color=_rgb_from_int(span.get("color", 0)),
+                            raw_font=str(span.get("font", "")),
                         )
             return None
         except Exception as exc:  # noqa: BLE001 - engine errors are normalised
@@ -1286,12 +1847,22 @@ class PdfEngineDocument:
             ) from exc
 
     def replace_span(self, page: int, span: TextSpanInfo, replacement: str) -> bool:
-        """Replace one text span in place, preserving its font size and colour."""
+        """Replace one text span in place, preserving its font size and colour.
+
+        When the span belongs to an OCR text layer on a scanned page, the
+        visible scan underneath is corrected as well: the old glyphs are
+        painted over with the sampled paper colour and the replacement is
+        drawn visibly on top. Editing a recognised word therefore changes what
+        the page looks like, not only what it contains.
+        """
         if replacement == span.text:
             return False
         try:
             p = self._doc[page]
             rect = fitz.Rect(span.rect)
+            region = self._ocr_correction_target(
+                page, span.rect, span.raw_font or span.font
+            )
             p.add_redact_annot(rect, fill=False)
             if not p.apply_redactions(
                 images=fitz.PDF_REDACT_IMAGE_NONE,
@@ -1299,20 +1870,59 @@ class PdfEngineDocument:
                 text=fitz.PDF_REDACT_TEXT_REMOVE,
             ):
                 raise PdfOperationError("The text edit could not be applied.")
+            font = span.font
+            color = span.color
+            if region is not None:
+                ink, bold = self._correct_visible_scan(p, rect, region)
+                if ink is not None:
+                    color = ink
+                if bold and font in ("helv", "hebi"):
+                    font = "hebo"
             _draw_text_in_rect(
                 p,
                 rect,
                 span.origin,
                 replacement.replace("\n", " "),
                 span.size,
-                span.font,
-                span.color,
+                font,
+                color,
             )
             return True
         except PdfError:
             raise
         except Exception as exc:  # noqa: BLE001 - engine errors are normalised
             raise PdfOperationError(f"Could not edit text: {exc}") from exc
+
+    def _correct_visible_scan(
+        self, page, rect: "fitz.Rect", region: OcrRegion
+    ) -> tuple[tuple[float, float, float] | None, bool]:
+        """Paint over the scanned glyphs under a recognised region.
+
+        The patch uses the paper colour sampled from the page, so a cream or
+        grey scan does not gain a white box. The sampled ink colour and weight
+        are returned so the replacement text can be drawn to match the scan.
+        """
+        try:
+            area = fitz.Rect(region.rect)
+            if area.is_empty:
+                area = fitz.Rect(rect)
+            padding = max(0.5, area.height * 0.12)
+            patch = fitz.Rect(
+                area.x0 - padding,
+                area.y0 - padding * 0.6,
+                area.x1 + padding,
+                area.y1 + padding * 0.6,
+            )
+            background = _sample_background_color(page, patch)
+            page.draw_rect(patch, color=None, fill=background, width=0, overlay=True)
+        except Exception:
+            return (None, False)
+        try:
+            ink = _sample_ink_color(page, area)
+            bold = _estimate_bold(page, area)
+        except Exception:
+            ink, bold = None, False
+        return ink, bold
 
     def replace_text(
         self,
@@ -1341,7 +1951,7 @@ class PdfEngineDocument:
                     continue
                 p = self._doc[page_index]
                 matches: list[tuple[dict, str, int]] = []
-                for block in p.get_text("dict").get("blocks", []):
+                for block in _reading_order_blocks(p):
                     if block.get("type") != 0:
                         continue
                     for line in block.get("lines", []):
@@ -1382,14 +1992,25 @@ class PdfEngineDocument:
                     bbox = fitz.Rect(span.get("bbox", (0, 0, 0, 0)))
                     size = float(span.get("size", 12.0) or 12.0)
                     origin = span.get("origin") or (bbox.x0, bbox.y1 - 0.2 * size)
+                    region = self._ocr_correction_target(
+                        page_index, tuple(bbox), str(span.get("font", ""))
+                    )
+                    font = _builtin_font_for_span(span)
+                    color = _rgb_from_int(span.get("color", 0))
+                    if region is not None:
+                        ink, bold = self._correct_visible_scan(p, bbox, region)
+                        if ink is not None:
+                            color = ink
+                        if bold and font in ("helv", "hebi"):
+                            font = "hebo"
                     _draw_text_in_rect(
                         p,
                         bbox,
                         (float(origin[0]), float(origin[1])),
                         new_text,
                         size,
-                        _builtin_font_for_span(span),
-                        _rgb_from_int(span.get("color", 0)),
+                        font,
+                        color,
                     )
             return total
         except PdfError:

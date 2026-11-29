@@ -1,3 +1,20 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """Local OCR pipeline.
 
 The default engine is RapidOCR running on ONNX Runtime. Both its recognition
@@ -8,25 +25,46 @@ a supported optional backend when its command-line executable, language data and
 
 Recognition happens in a background task. This module only returns plain data and
 never touches Qt widgets.
+
+Two workflows are offered:
+
+``ocr_pdf_copy``
+    Writes a separate searchable copy, leaving the source untouched.
+``ocr_pages_in_place``
+    Adds the text layer to a live document engine so the recognised text can be
+    edited straight away, with the visible scan corrected as well.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib.util import find_spec
+from typing import Sequence
 
 from pdf_studio.core.errors import PdfOperationError
-from pdf_studio.core.types import OcrLine
+from pdf_studio.core.types import TEXT_LAYER_MIN_CHARS, OcrLine
 from pdf_studio.engines.pymupdf_engine import PdfEngineDocument
+
+try:
+    from pdf_studio.services.tesseract_runtime import (
+        describe_tesseract,
+        find_tesseract_binary,
+        find_tesseract_tessdata,
+    )
+except Exception:  # pragma: no cover - the locator is optional at import time
+    describe_tesseract = None
+    find_tesseract_binary = None
+    find_tesseract_tessdata = None
 
 _LOG = logging.getLogger("pdf_studio.ocr")
 _MIN_CONFIDENCE = 0.28
-_MIN_TEXT_CHARS = 40
+_MIN_TEXT_CHARS = TEXT_LAYER_MIN_CHARS
 
 
 @dataclass(frozen=True)
@@ -39,17 +77,64 @@ class _RawLine:
     confidence: float = 0.0
 
 
+@dataclass(frozen=True)
+class OcrPageResult:
+    """What happened on one page during an OCR run."""
+
+    page: int
+    lines: int = 0
+    inserted: int = 0
+    confidence: float = 0.0
+    skipped: bool = False
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class OcrRunResult:
+    """The outcome of an OCR run across one or more pages."""
+
+    pages_processed: int = 0
+    pages_updated: int = 0
+    lines: int = 0
+    results: tuple[OcrPageResult, ...] = field(default_factory=tuple)
+
+    @property
+    def changed(self) -> bool:
+        return self.pages_updated > 0
+
+
+def _resolve_tesseract_binary() -> str | None:
+    """Find the Tesseract executable, bundled first, then a system install."""
+    if find_tesseract_binary is not None:
+        try:
+            found = find_tesseract_binary()
+        except Exception:
+            found = None
+        if found:
+            return found
+    return shutil.which("tesseract")
+
+
 @lru_cache(maxsize=1)
 def _tesseract_languages() -> frozenset[str]:
-    binary = shutil.which("tesseract")
+    binary = _resolve_tesseract_binary()
     if not binary:
         return frozenset()
+    env = dict(os.environ)
+    if find_tesseract_tessdata is not None:
+        try:
+            tessdata = find_tesseract_tessdata()
+        except Exception:
+            tessdata = None
+        if tessdata:
+            env["TESSDATA_PREFIX"] = str(tessdata)
     try:
         proc = subprocess.run(
             [binary, "--list-langs"],
             capture_output=True,
             text=True,
             timeout=8,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return frozenset()
@@ -64,11 +149,22 @@ def _tesseract_languages() -> frozenset[str]:
 
 def tesseract_available() -> bool:
     """Return whether the optional Tesseract CLI backend can be used."""
-    if not shutil.which("tesseract"):
+    if not _resolve_tesseract_binary():
         return False
     if find_spec("pytesseract") is None:
         return False
     return "eng" in _tesseract_languages()
+
+
+def refresh_ocr_backends() -> None:
+    """Forget cached engine lookups.
+
+    The language list is cached because it costs a subprocess call. Clearing
+    it lets the application notice a Tesseract installation that appeared
+    after the program started, and lets a test point the locator at a
+    different runtime.
+    """
+    _tesseract_languages.cache_clear()
 
 
 def rapidocr_available() -> bool:
@@ -102,6 +198,55 @@ def ocr_engine_label(preference: str = "auto") -> str:
         "tesseract": "Tesseract",
         "rapidocr": "RapidOCR",
     }.get(_engine_key(preference), "")
+
+
+def ocr_engine_description(preference: str = "auto") -> str:
+    """A fuller description of the engine, with its version when known.
+
+    The interface shows this so the user can see exactly which OCR build will
+    run, instead of taking "Tesseract" on trust.
+    """
+    key = _engine_key(preference)
+    if key == "tesseract":
+        runtime = _tesseract_runtime()
+        if runtime.available:
+            parts = ["Tesseract"]
+            if runtime.version:
+                parts.append(runtime.version)
+            if runtime.source_label:
+                parts.append(runtime.source_label)
+            return " ".join(parts)
+        return "Tesseract"
+    if key == "rapidocr":
+        return "RapidOCR (bundled, runs locally)"
+    return ""
+
+
+def _tesseract_runtime():
+    """Return the resolved Tesseract runtime, or an empty one."""
+    if describe_tesseract is None:
+        return _EmptyRuntime
+    try:
+        return describe_tesseract()
+    except Exception:
+        return _EmptyRuntime
+
+
+def tesseract_runtime():
+    """Return the resolved Tesseract runtime.
+
+    The interface uses this to show which executable and language data will
+    be used, so the user can confirm that a real local build is in use.
+    """
+    return _tesseract_runtime()
+
+
+class _EmptyRuntime:
+    available = False
+    version = ""
+    source_label = ""
+    binary = ""
+    tessdata = ""
 
 
 class _RapidOcrBackend:
@@ -190,6 +335,17 @@ class _TesseractBackend:
             raise PdfOperationError(
                 f"Tesseract support is not installed: {exc}"
             ) from exc
+
+        binary = _resolve_tesseract_binary()
+        if binary:
+            pytesseract.pytesseract.tesseract_cmd = binary
+        if find_tesseract_tessdata is not None:
+            try:
+                tessdata = find_tesseract_tessdata()
+            except Exception:
+                tessdata = None
+            if tessdata:
+                os.environ.setdefault("TESSDATA_PREFIX", str(tessdata))
 
         lang = (language or "eng").strip() or "eng"
         available = _tesseract_languages()
@@ -325,6 +481,244 @@ def _needs_ocr(text: str) -> bool:
     return len(" ".join(text.split())) < _MIN_TEXT_CHARS
 
 
+def detect_ocr_pages(
+    engine: PdfEngineDocument,
+    *,
+    pages: Sequence[int] | None = None,
+) -> list[int]:
+    """Return the pages that hold a scan with no usable text layer.
+
+    A page qualifies when raster images cover most of it and it carries almost
+    no extractable text. Pages that are born-digital are skipped even when
+    they contain a picture, so a logo never triggers a pointless OCR run.
+    """
+    candidates = (
+        list(range(engine.page_count)) if pages is None else [int(p) for p in pages]
+    )
+    selected: list[int] = []
+    for index in candidates:
+        if index < 0 or index >= engine.page_count:
+            continue
+        try:
+            info = engine.page_image_info(index)
+        except Exception:
+            continue
+        if info.needs_ocr:
+            selected.append(index)
+    return selected
+
+
+def _recognise_page(
+    engine: PdfEngineDocument,
+    backend,
+    index: int,
+    *,
+    language: str,
+    dpi: int,
+) -> tuple[int, float]:
+    """Render one page, recognise it and insert the invisible text layer.
+
+    Returns the number of inserted lines and the mean confidence.
+    """
+    image, width, height = engine.page_image_png(index, dpi=dpi)
+    raw_lines = backend.recognize(image, width, height, language=language, dpi=dpi)
+    lines = _normalise(raw_lines, width, height)
+    inserted = engine.insert_ocr_lines(index, lines)
+    confidence = sum(line.confidence for line in lines) / len(lines) if lines else 0.0
+    return inserted, confidence
+
+
+@dataclass(frozen=True)
+class OcrRecognition:
+    """Recognised lines for one or more pages, ready to be applied.
+
+    The recognition runs against an immutable snapshot, so it can safely
+    happen on a background thread. Applying the result to the open document is
+    a separate, fast step that runs on the UI thread.
+    """
+
+    pages: tuple[tuple[int, tuple[OcrLine, ...]], ...] = field(default_factory=tuple)
+    pages_processed: int = 0
+    lines: int = 0
+    confidence: float = 0.0
+    engine: str = ""
+    errors: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def changed(self) -> bool:
+        return self.lines > 0
+
+
+def recognise_pages(
+    data: bytes,
+    pages: Sequence[int] | None = None,
+    *,
+    language: str = "eng",
+    dpi: int = 300,
+    preference: str = "auto",
+    force: bool = False,
+    progress=None,
+) -> OcrRecognition:
+    """Recognise text in a document snapshot and return the recognised lines.
+
+    The snapshot is never modified. This is the step that is expensive, so it
+    is safe to run on a background thread.
+    """
+    backend = _select_backend(preference)
+    copy = PdfEngineDocument(data=data)
+    try:
+        total = copy.page_count
+        if pages is None:
+            targets = list(range(total)) if force else detect_ocr_pages(copy)
+        else:
+            targets = [int(p) for p in pages if 0 <= int(p) < total]
+
+        recognised: list[tuple[int, tuple[OcrLine, ...]]] = []
+        errors: list[str] = []
+        processed = 0
+        line_total = 0
+        confidence_total = 0.0
+        for index in targets:
+            if progress is not None:
+                progress(
+                    f"Recognising text with {backend.label}", index + 1, total
+                )
+            try:
+                image, width, height = copy.page_image_png(index, dpi=dpi)
+                raw_lines = backend.recognize(
+                    image,
+                    width,
+                    height,
+                    language=language,
+                    dpi=dpi,
+                )
+            except PdfOperationError as exc:
+                errors.append(f"Page {index + 1}: {exc}")
+                _LOG.warning("OCR failed on page %s: %s", index + 1, exc)
+                continue
+            lines = _normalise(raw_lines, width, height)
+            processed += 1
+            if lines:
+                recognised.append((index, tuple(lines)))
+                line_total += len(lines)
+                confidence_total += sum(line.confidence for line in lines)
+        if processed == 0:
+            raise PdfOperationError(
+                "No pages were recognised. The selection may be empty, or the "
+                "OCR engine could not read them."
+            )
+        if line_total == 0:
+            raise PdfOperationError(
+                "No text was recognised. The scan may be blank, or the selected "
+                "OCR language may not match. Nothing was changed."
+            )
+        confidence = confidence_total / line_total if line_total else 0.0
+        return OcrRecognition(
+            pages=tuple(recognised),
+            pages_processed=processed,
+            lines=line_total,
+            confidence=confidence,
+            engine=backend.label,
+            errors=tuple(errors),
+        )
+    finally:
+        copy.close()
+
+
+def apply_recognition(engine: PdfEngineDocument, recognition: OcrRecognition) -> int:
+    """Insert recognised lines into a live document engine.
+
+    This only writes text into the document, so it is quick enough to run on
+    the UI thread. The engine tracks the inserted regions so a later edit can
+    correct the visible scan.
+    """
+    inserted = 0
+    for page, lines in recognition.pages:
+        count = engine.insert_ocr_lines(page, lines)
+        inserted += count
+        _LOG.info(
+            "OCR page %s used %s: %s lines inserted", page + 1, recognition.engine, count
+        )
+    return inserted
+
+
+def ocr_pages_in_place(
+    engine: PdfEngineDocument,
+    *,
+    pages: Sequence[int] | None = None,
+    language: str = "eng",
+    dpi: int = 300,
+    preference: str = "auto",
+    force: bool = False,
+    progress=None,
+) -> OcrRunResult:
+    """Add an OCR text layer to a live document engine.
+
+    The engine is modified in place so the recognised text can be edited
+    straight away. The caller is responsible for undo history: the session
+    wraps this call in its normal command path, so the run can be undone.
+
+    When ``pages`` is omitted, only pages that are scans without a text layer
+    are processed. With ``force`` set, the given pages are processed even when
+    they already contain text.
+    """
+    backend = _select_backend(preference)
+    total = engine.page_count
+    if pages is None:
+        targets = list(range(total)) if force else detect_ocr_pages(engine)
+    else:
+        targets = [int(p) for p in pages if 0 <= int(p) < total]
+    results: list[OcrPageResult] = []
+    processed = 0
+    updated = 0
+    line_total = 0
+    for index in targets:
+        if progress is not None:
+            progress(f"Recognising text with {backend.label}", index + 1, total)
+        try:
+            inserted, confidence = _recognise_page(
+                engine, backend, index, language=language, dpi=dpi
+            )
+        except PdfOperationError as exc:
+            results.append(OcrPageResult(page=index, error=str(exc)))
+            _LOG.warning("OCR failed on page %s: %s", index + 1, exc)
+            continue
+        processed += 1
+        line_total += inserted
+        if inserted:
+            updated += 1
+        results.append(
+            OcrPageResult(
+                page=index,
+                lines=inserted,
+                inserted=inserted,
+                confidence=confidence,
+            )
+        )
+        _LOG.info(
+            "OCR page %s/%s used %s: %s lines inserted",
+            index + 1,
+            total,
+            backend.label,
+            inserted,
+        )
+    if processed == 0:
+        raise PdfOperationError(
+            "No scanned pages without a text layer were found. Nothing was recognised."
+        )
+    if updated == 0:
+        raise PdfOperationError(
+            "No text was recognised. The scan may be blank, or the selected "
+            "OCR language may not match. The document was not changed."
+        )
+    return OcrRunResult(
+        pages_processed=processed,
+        pages_updated=updated,
+        lines=line_total,
+        results=tuple(results),
+    )
+
+
 def ocr_pdf_copy(
     data: bytes,
     output_path: str,
@@ -391,9 +785,19 @@ def ocr_pdf_copy(
 
 
 __all__ = [
+    "OcrPageResult",
+    "OcrRecognition",
+    "OcrRunResult",
+    "apply_recognition",
+    "detect_ocr_pages",
     "ocr_available",
+    "ocr_engine_description",
     "ocr_engine_label",
+    "ocr_pages_in_place",
     "ocr_pdf_copy",
     "rapidocr_available",
+    "recognise_pages",
+    "refresh_ocr_backends",
     "tesseract_available",
+    "tesseract_runtime",
 ]

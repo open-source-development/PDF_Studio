@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -32,14 +33,16 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from pdf_studio import APP_CREDIT, __version__, icons
+from pdf_studio import APP_CREDIT, APP_TAGLINE, SUPPORT_EMAIL, __version__, icons
 from pdf_studio.core.types import (
     Metadata,
     PDF_PERM_ACCESSIBILITY,
@@ -52,6 +55,7 @@ from pdf_studio.core.types import (
     PDF_PERM_PRINT_HQ,
     PdfSecurityInfo,
 )
+from pdf_studio.legal import documents as legal_documents
 from pdf_studio.services.document_import import (
     IMPORT_FILTER,
     can_import,
@@ -59,9 +63,12 @@ from pdf_studio.services.document_import import (
 )
 from pdf_studio.services.ocr import (
     ocr_available,
+    ocr_engine_description,
     ocr_engine_label,
     rapidocr_available,
+    refresh_ocr_backends,
     tesseract_available,
+    tesseract_runtime,
 )
 from pdf_studio.storage.recovery import RecoveryEntry
 from pdf_studio.storage.settings import Settings
@@ -1864,23 +1871,67 @@ class ExportDialog(BaseDialog):
 
 # ------------------------------------------------------------------------- OCR
 class OcrDialog(BaseDialog):
-    """Choose the local OCR engine and options before creating a searchable copy."""
+    """Choose the local OCR engine, the pages to process and where to put the result.
 
-    def __init__(self, settings: Settings, parent=None) -> None:
+    The dialog reports how many pages were detected as scans, so the user can
+    see what OCR will actually do before anything runs.
+    """
+
+    TARGET_DOCUMENT = "document"
+    TARGET_COPY = "copy"
+    SCOPE_DETECTED = "detected"
+    SCOPE_ALL = "all"
+    SCOPE_CURRENT = "current"
+    SCOPE_RANGE = "range"
+
+    def __init__(
+        self,
+        settings: Settings,
+        parent=None,
+        *,
+        session=None,
+        current_page: int = 0,
+        target: str = TARGET_DOCUMENT,
+    ) -> None:
         super().__init__(
-            "Make searchable with OCR",
-            "OCR runs locally and writes a new searchable PDF, then opens it in Edit mode. "
-            "The current document is not changed.",
+            "Recognise text with OCR",
+            "OCR runs entirely on this device. Recognised text can be added to the open "
+            "document so you can correct it straight away, or written to a separate "
+            "searchable copy.",
             parent,
-            width=560,
+            width=600,
         )
         self.settings = settings
+        self.session = session
+        self.current_page = max(0, int(current_page))
         form = self.form()
+
+        self.target = QComboBox(self)
+        self.target.addItem("Add text to this document (editable)", self.TARGET_DOCUMENT)
+        self.target.addItem("Save a searchable copy", self.TARGET_COPY)
+        requested = str(target or self.TARGET_DOCUMENT)
+        target_index = self.target.findData(requested)
+        self.target.setCurrentIndex(max(0, target_index))
+        self.target.currentIndexChanged.connect(self._refresh_status)
+        form.addRow("Result", self.target)
+
+        self.scope = QComboBox(self)
+        self.scope.addItem("Scanned pages only (detected)", self.SCOPE_DETECTED)
+        self.scope.addItem("All pages", self.SCOPE_ALL)
+        self.scope.addItem("This page only", self.SCOPE_CURRENT)
+        self.scope.addItem("Page range…", self.SCOPE_RANGE)
+        self.scope.currentIndexChanged.connect(self._refresh_status)
+        form.addRow("Pages", self.scope)
+
+        self.range_edit = QLineEdit(self)
+        self.range_edit.setPlaceholderText("e.g. 1-4, 7")
+        self.range_edit.textChanged.connect(self._refresh_status)
+        form.addRow("Range", self.range_edit)
 
         self.engine = QComboBox(self)
         self.engine.addItem("Automatic (best available)", "auto")
         self.engine.addItem("RapidOCR (bundled, no install)", "rapidocr")
-        self.engine.addItem("Tesseract (system command)", "tesseract")
+        self.engine.addItem("Tesseract (bundled or system)", "tesseract")
         if not rapidocr_available():
             self.engine.model().item(1).setEnabled(False)
         if not tesseract_available():
@@ -1912,44 +1963,161 @@ class OcrDialog(BaseDialog):
             "Re-run OCR on pages that already contain text", self
         )
         self.body.addWidget(self.force)
+
+        self.scope_status = QLabel(self)
+        self.scope_status.setObjectName("Hint")
+        self.scope_status.setWordWrap(True)
+        self.body.addWidget(self.scope_status)
+
         hint = QLabel(
-            "RapidOCR is bundled and needs no system package. Tesseract is optional; "
-            "it needs the tesseract command, English language data, and pytesseract. "
-            "If a page already has text, leave the re-run option off to keep the "
-            "existing text layer.",
+            "RapidOCR is bundled and needs no system package. Tesseract is used when it "
+            "is bundled with the application or installed on the system, and needs "
+            "English language data. If a page already has text, leave the re-run option "
+            "off to keep the existing text layer.",
             self,
         )
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         self.body.addWidget(hint)
         self.add_cancel()
-        self.add_accept("Run OCR", self.accept)
+        self.accept_button = self.add_accept("Run OCR", self.accept)
         self._refresh_status()
 
-    def _refresh_status(self) -> None:
-        preference = str(self.engine.currentData() or "auto")
-        if ocr_available(preference):
-            label = ocr_engine_label(preference)
-            self.engine_status.setText(f"Ready: {label} will process the pages on this device.")
-            self.engine_status.setStyleSheet("")
+    def _detected_pages(self) -> list[int]:
+        if self.session is None:
+            return []
+        try:
+            return list(self.session.ocr_pages_needing_recognition())
+        except Exception:
+            return []
+
+    def _parse_range(self, total: int) -> list[int]:
+        """Turn a typed range such as ``1-4, 7`` into zero-based page indexes."""
+        text = self.range_edit.text().strip()
+        if not text:
+            return []
+        pages: list[int] = []
+        for chunk in text.replace(";", ",").split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if "-" in chunk:
+                start_text, _, end_text = chunk.partition("-")
+                try:
+                    start = int(start_text.strip())
+                    end = int(end_text.strip())
+                except ValueError:
+                    continue
+                if start > end:
+                    start, end = end, start
+                pages.extend(range(start - 1, end))
+            else:
+                try:
+                    pages.append(int(chunk) - 1)
+                except ValueError:
+                    continue
+        return [p for p in pages if 0 <= p < total]
+
+    def _total_pages(self) -> int:
+        if self.session is None:
+            return 0
+        try:
+            return int(self.session.page_count)
+        except Exception:
+            return 0
+
+    def _selected_pages(self) -> list[int]:
+        scope = str(self.scope.currentData() or self.SCOPE_DETECTED)
+        total = self._total_pages()
+        if scope == self.SCOPE_ALL:
+            return list(range(total))
+        if scope == self.SCOPE_CURRENT:
+            if self.current_page < total:
+                return [self.current_page]
+            return []
+        if scope == self.SCOPE_RANGE:
+            return self._parse_range(total)
+        return self._detected_pages()
+
+    def _refresh_engine_labels(self) -> None:
+        """Name the real engine behind each choice.
+
+        "Automatic" says which engine it will actually use, and the
+        Tesseract entry carries its version, so the user can see that a
+        specific build is present rather than trusting a generic label.
+        """
+        auto = ocr_engine_description("auto")
+        self.engine.setItemText(
+            0, f"Automatic ({auto})" if auto else "Automatic (best available)"
+        )
+        tess = ocr_engine_description("tesseract")
+        if tess:
+            self.engine.setItemText(2, tess)
             return
-        if preference == "tesseract":
-            detail = (
-                "Tesseract is not ready. Install the tesseract command and English "
-                "language data, or choose RapidOCR."
-            )
-        elif preference == "rapidocr":
-            detail = (
-                "RapidOCR is not available in this installation. Reinstall the "
-                "application's OCR dependencies."
-            )
+        self.engine.setItemText(2, "Tesseract (not installed)")
+
+    def _refresh_status(self) -> None:
+        refresh_ocr_backends()
+        preference = str(self.engine.currentData() or "auto")
+        self._refresh_engine_labels()
+        if ocr_available(preference):
+            description = ocr_engine_description(preference)
+            detail = f"Ready: {description} will process the pages on this device."
+            runtime = tesseract_runtime()
+            if preference in ("tesseract", "auto") and runtime.binary:
+                detail += f"\nExecutable: {runtime.binary}"
+            self.engine_status.setText(detail)
+            self.engine_status.setStyleSheet("")
         else:
-            detail = (
-                "No OCR engine is available. Reinstall the application's RapidOCR "
-                "dependencies or install Tesseract."
+            if preference == "tesseract":
+                detail = (
+                    "Tesseract is not ready. It needs the tesseract command, English "
+                    "language data, and pytesseract. Choose RapidOCR, or install "
+                    "Tesseract and try again."
+                )
+            elif preference == "rapidocr":
+                detail = (
+                    "RapidOCR is not available in this installation. Reinstall the "
+                    "application's OCR dependencies."
+                )
+            else:
+                detail = (
+                    "No OCR engine is available. Reinstall the application's RapidOCR "
+                    "dependencies or install Tesseract."
+                )
+            self.engine_status.setText(detail)
+            self.engine_status.setStyleSheet(f"color: {palette().danger};")
+        scope = str(self.scope.currentData() or self.SCOPE_DETECTED)
+        self.range_edit.setEnabled(scope == self.SCOPE_RANGE)
+        detected = self._detected_pages()
+        selected = self._selected_pages()
+        total = self._total_pages()
+        if total <= 0:
+            self.scope_status.setText("No document is open.")
+            self.accept_button.setEnabled(False)
+            return
+        self.accept_button.setEnabled(bool(selected))
+        if scope == self.SCOPE_DETECTED:
+            if detected:
+                listed = ", ".join(str(page + 1) for page in detected[:8])
+                more = "" if len(detected) <= 8 else f" (+{len(detected) - 8} more)"
+                self.scope_status.setText(
+                    f"{len(detected)} of {total} pages are scans without a text layer "
+                    f"and will be recognised: pages {listed}{more}."
+                )
+                return
+            self.scope_status.setText(
+                "No scanned pages without a text layer were found. "
+                "Choose All pages to recognise text anyway."
             )
-        self.engine_status.setText(detail)
-        self.engine_status.setStyleSheet(f"color: {palette().danger};")
+            return
+        if scope == self.SCOPE_RANGE:
+            if selected:
+                self.scope_status.setText(f"{len(selected)} page(s) will be recognised.")
+                return
+            self.scope_status.setText("Enter a valid page range, for example 1-4.")
+            return
+        self.scope_status.setText(f"{len(selected)} page(s) will be recognised.")
 
     def values(self) -> dict:
         return {
@@ -1957,6 +2125,9 @@ class OcrDialog(BaseDialog):
             "language": str(self.language.currentData() or "eng"),
             "dpi": int(self.dpi.currentData() or 300),
             "force": self.force.isChecked(),
+            "target": str(self.target.currentData() or self.TARGET_DOCUMENT),
+            "scope": str(self.scope.currentData() or self.SCOPE_DETECTED),
+            "pages": self._selected_pages(),
         }
 
 
@@ -2076,24 +2247,125 @@ class SettingsDialog(BaseDialog):
 # ----------------------------------------------------------------------- about
 class AboutDialog(BaseDialog):
     def __init__(self, parent=None) -> None:
-        super().__init__("About PDF Studio", "An independent, local-first PDF workspace.", parent, width=520)
-        logo = QLabel(self)
+        super().__init__(
+            "About PDF Studio",
+            "An independent, local-first PDF workspace.",
+            parent,
+            width=520,
+        )
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        container = QWidget(scroll)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setSpacing(10)
+        logo = QLabel(container)
         logo.setPixmap(icons.logo_pixmap(52))
-        self.body.addWidget(logo)
+        layout.addWidget(logo)
         text = QLabel(
-            f"<b>PDF Studio</b> {__version__}<br><br>"
-            "Reader, comment, organize, edit, fill and protect — built as one coherent workspace. "
-            "Files stay on this device unless you explicitly use an external service.<br><br>"
+            f"<b>PDF Studio</b> {__version__}<br><i>{APP_TAGLINE}</i><br><br>"
+            "Reader, comment, organize, edit, fill and protect — built as one "
+            "coherent workspace. Files stay on this device unless you explicitly "
+            "use an external service.<br><br>"
             f"<b>Designed and built by {APP_CREDIT}</b><br><br>"
-            "Not affiliated with Adobe. Acrobat is referenced only as a category benchmark. "
-            "PDF Studio does not claim legal compliance or cryptographic signature validation.<br><br>"
-            "<span style='color:#777'>PyMuPDF is AGPL/commercial dual-licensed. "
-            "Review licence obligations before distribution.</span>",
-            self,
+            "Not affiliated with Adobe. Acrobat is referenced only as a category "
+            "benchmark. PDF Studio does not claim legal compliance or "
+            "cryptographic signature validation.<br><br>"
+            "<span style='color:#777'>PDF Studio is free software under the "
+            "GNU Affero General Public License v3. You may run, study, modify "
+            "and redistribute it under that licence. There is no warranty. "
+            "The full text is in the LICENSE file and under Legal & licences.</span>",
+            container,
         )
         text.setWordWrap(True)
         text.setOpenExternalLinks(False)
-        self.body.addWidget(text)
+        layout.addWidget(text)
+        legal_btn = _plain("Terms, privacy and licences…", container)
+        legal_btn.setToolTip(
+            "Read the terms of use, the privacy notice, the licensing policy and "
+            "the third-party notices."
+        )
+        legal_btn.clicked.connect(lambda: LegalDialog(self).exec())
+        layout.addWidget(legal_btn)
+        layout.addWidget(self._ocr_engines_box(container))
+        scroll.setWidget(container)
+        self.body.addWidget(scroll)
+        self.add_accept("Close")
+
+    @staticmethod
+    def _ocr_engines_box(parent=None) -> QGroupBox:
+        """Show which OCR engines this installation can actually use."""
+        box = QGroupBox("OCR engines on this device", parent)
+        box.setObjectName("Card")
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(6)
+        runtime = tesseract_runtime()
+        if rapidocr_available():
+            rapid = QLabel("RapidOCR — ready (bundled, runs locally)", box)
+        else:
+            rapid = QLabel("RapidOCR — not available in this installation", box)
+        rapid.setWordWrap(True)
+        layout.addWidget(rapid)
+        if runtime.available:
+            version = runtime.version or "installed"
+            tess = QLabel(f"Tesseract — {version}", box)
+            tess.setWordWrap(True)
+            layout.addWidget(tess)
+            if runtime.source_label:
+                source = QLabel(f"Bundled with the application ({runtime.source_label})", box)
+                source.setObjectName("Hint")
+                source.setWordWrap(True)
+                layout.addWidget(source)
+            if runtime.binary:
+                path = QLabel(runtime.binary, box)
+                path.setObjectName("Hint")
+                path.setWordWrap(True)
+                path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                layout.addWidget(path)
+        else:
+            tess = QLabel(
+                "Tesseract — not found. Install it, or use the bundled RapidOCR.",
+                box,
+            )
+            tess.setWordWrap(True)
+            layout.addWidget(tess)
+        note = QLabel("OCR never sends your document anywhere.", box)
+        note.setObjectName("Hint")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        return box
+
+
+class LegalDialog(BaseDialog):
+    """Show the terms, privacy notice, licensing policy and notices.
+
+    The wording comes from :mod:`pdf_studio.legal`, which is the same source
+    the repository documents and the installers are generated from, so the
+    application can never quote terms that differ from the ones that ship.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(
+            "Legal & licences",
+            "The rules that apply to PDF Studio and the notices for the "
+            "third-party components it uses.",
+            parent,
+            width=640,
+        )
+        tabs = QTabWidget(self)
+        for document in legal_documents():
+            browser = QTextBrowser(tabs)
+            browser.setOpenExternalLinks(True)
+            browser.setMarkdown(document.body)
+            browser.setObjectName("LegalText")
+            tabs.addTab(browser, document.title)
+        self.body.addWidget(tabs, 1)
+        note = QLabel(f"Questions about these documents? Contact {SUPPORT_EMAIL}.", self)
+        note.setObjectName("Hint")
+        note.setWordWrap(True)
+        self.body.addWidget(note)
         self.add_accept("Close")
 
 

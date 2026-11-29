@@ -1,0 +1,70 @@
+PDF Studio
+Copyright (c) 2026 Sandeep Lohani. All rights reserved.
+
+PDF Studio is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+PDF Studio is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU Affero General Public License for more
+details.
+
+There is no warranty for this work, to the extent permitted by applicable law.
+You may convey this work, and works based on it, under the GNU Affero General
+Public License, version 3 or later.  You should have received a copy of the GNU
+Affero General Public License along with PDF Studio, in the file named LICENSE
+at the root of the source tree.  If you did not receive it, or you cannot find
+it, see <https://www.gnu.org/licenses/> or write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+
+"PDF Studio" and the PDF Studio logo are trade marks of Sandeep Lohani.  The
+GNU Affero General Public License grants no rights to use them, so you may not
+use them to identify a modified version of the work, or to imply that the
+original author endorses you or your version.
+
+
+--- Corresponding Source ----------------------------------------------------
+
+PDF Studio is distributed in object-code form as a frozen bundle, and the
+installers and archives below are that object code.  AGPL-3.0 section 6
+requires the Corresponding Source - the source needed to generate, install and
+run the object code and to modify the work - to be offered to every recipient
+of a copy.
+
+For every binary this project publishes, the Corresponding Source is:
+
+1. the GitHub "Source code (tar.gz)" and "Source code (zip)" archives that
+   GitHub generates for the release tag, and
+2. the tag itself, that is the exact commit the binary was built from, which
+   is named in the release note and in `docs/PACKAGING.md`.
+
+Every release note names the tag the artifact was built from, so the source of
+a given binary can be identified without ambiguity.  `docs/PACKAGING.md`
+documents how each artifact is rebuilt from that tag, including the
+Tesseract build and the Windows and Linux bundling steps.
+
+There is no charge for the source, no registration is needed, and no
+obligation to buy anything.
+
+
+--- Third-party components --------------------------------------------------
+
+PDF Studio bundles third-party components, each under its own licence.  The
+full list, with versions, per-component obligations, and the experience
+report of each review, is in `docs/THIRD_PARTY_INVENTORY.md` and the notices
+are reproduced in `THIRD_PARTY_NOTICES` at the root of the source tree.
+
+Components whose licence text must travel with every copy include PyMuPDF and
+MuPDF (AGPL-3.0), Qt through PySide6 and shiboken6 (LGPL-3.0), Tesseract and
+Leptonica (Apache-2.0 and BSD-2-Clause), RapidOCR and its ONNX models
+(Apache-2.0), ONNX Runtime (MIT), OpenCV (Apache-2.0), and the Office export
+libraries (MIT and BSD).  Those notices ship inside every installer and every
+portable archive produced by this repository.
+
+
+--- Contact -----------------------------------------------------------------
+
+Developer: Sandeep Lohani
+Contact: osdev.admin@gmail.com

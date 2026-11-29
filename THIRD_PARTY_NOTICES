@@ -1,0 +1,106 @@
+# PDF Studio - Third-Party Notices
+
+- **Last updated:** 29 November 2026
+- **Applies to:** PDF Studio 0.1.0 and later
+
+PDF Studio bundles and depends on the third-party components listed below.
+Each component is used under its own licence. Those licences are reproduced
+in the installers alongside this notice; the authoritative summary, with
+per-component obligations, is `docs/THIRD_PARTY_INVENTORY.md`.
+
+PDF Studio's own code is published under the **GNU Affero General Public
+License, version 3** (AGPL-3.0-only), copyright (c) 2026 Sandeep Lohani. See
+`LICENSE` and `NOTICE` at the root of the source tree. The licences below cover
+the components only; they grant no rights in PDF Studio itself, and PDF
+Studio's licence grants no rights in them.
+
+## Notices
+
+### PyMuPDF and MuPDF
+
+Copyright (c) Artifex Software, Inc.
+
+PyMuPDF is dual licensed: GNU Affero General Public License version 3, or an
+Artifex Commercial Licence. MuPDF is licensed under the AGPL-3.0 or the
+Artifex Commercial Licence. PDF Studio uses the AGPL-3.0 option, which is why
+PDF Studio itself is released under AGPL-3.0. See
+`docs/THIRD_PARTY_INVENTORY.md` and `docs/LICENSING.md`.
+
+### Qt and PySide6
+
+Copyright (c) The Qt Company Ltd. and other contributors.
+
+Qt is available under the GNU Lesser General Public License version 3, and,
+at your option, under version 2 of the GNU General Public License or version
+3 of the GNU General Public License. PySide6 and shiboken6 are available
+under LGPL-3.0, GPL-2.0 or GPL-3.0.
+
+### Tesseract OCR
+
+Copyright (c) 2007 Google Inc. and the Tesseract contributors.
+
+Licensed under the Apache License, Version 2.0. The bundled binary is a
+local build with Leptonica statically linked; that modification is disclosed
+here.
+
+### Leptonica
+
+Copyright (c) 1999-2013 The Leptonica group.
+
+Licensed under the BSD 2-Clause "Simplified" License.
+
+### Tesseract language data (eng.traineddata)
+
+Copyright (c) The Tesseract authors.
+
+Distributed under the Apache License, Version 2.0, from the `tessdata_fast`
+repository.
+
+### RapidOCR
+
+Copyright (c) 2020-2024 The RapidOCR authors.
+
+Licensed under the Apache License, Version 2.0. The bundled ONNX model
+files are covered by the same licence.
+
+### ONNX Runtime
+
+Copyright (c) Microsoft Corporation.
+
+Licensed under the MIT License.
+
+### OpenCV
+
+Copyright (c) The OpenCV Authors.
+
+Licensed under the Apache License, Version 2.0.
+
+### Pillow
+
+Copyright (c) 2010 by Jeffrey A. Clark and contributors.
+
+Licensed under the MIT-CMU License.
+
+### Lucide icons
+
+Copyright (c) 2020-2024 Lucide Contributors.
+
+Licensed under the ISC License. The notice header is embedded in each SVG
+file.
+
+### Other Python libraries
+
+`pdf2docx` (MIT), `python-docx` (MIT), `openpyxl` (MIT), `python-pptx` (MIT),
+`XlsxWriter` (BSD-2-Clause), `lxml` (BSD-3-Clause), `numpy` (BSD-3-Clause
+and others), `pypdf` (BSD-3-Clause), `Shapely` (BSD-3-Clause), `pyclipper`
+(MIT), `fonttools` (MIT), `termcolor` (MIT), `protobuf` (BSD-3-Clause),
+`flatbuffers` (Apache-2.0), `networkx` (BSD-3-Clause), `tqdm` (MPL-2.0 and
+MIT), `packaging` (Apache-2.0 or BSD-2-Clause), `PyYAML` (MIT), `psutil`
+(BSD-3-Clause), `six` (MIT), `typing_extensions` (PSF-2.0), `tabulate` (MIT),
+`pytesseract` (Apache-2.0).
+
+Full copyright notices and licence texts are installed with the application.
+
+## Developer contact
+
+Sandeep Lohani - osdev.admin@gmail.com

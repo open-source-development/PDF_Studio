@@ -30,12 +30,69 @@ Preferences, and About PDF Studio.
 
 The application is developed and tested on Linux. Self-contained Linux `.deb`
 and Windows `.msi` installers are built from this tree: they include Python, Qt,
-PyMuPDF, ONNX Runtime and the RapidOCR models, so users do not install Python or
-Tesseract separately. The macOS `.dmg`/`.pkg` build script is included, but a
-working macOS artifact must be produced on macOS (or the included native CI
-runner); PyInstaller cannot cross-build that bundle from Linux. Windows builds
-are unsigned and may show SmartScreen's unknown-publisher warning until a
-trusted code-signing certificate and reputation are applied.
+PyMuPDF, ONNX Runtime, the RapidOCR models and a native Tesseract 5.5.1
+runtime, so users do not install Python or Tesseract separately. The Linux
+package depends on `libc6` only — the XCB, Wayland, TIFF and OpenGL libraries
+are inside the application directory — and a portable `.tar.xz` (with a
+`.tar.gz` alongside it for machines without an XZ decompressor) is produced
+for machines that do not allow installing packages. It needs glibc 2.38 or
+newer, so Ubuntu 24.04 and Debian 12 or newer. The Windows MSI can be built
+either on Windows or on Linux, where a Windows Python runs under Wine to
+freeze the application and the native msitools WiX compiler (`wixl`) produces
+the installer; see `docs/PACKAGING.md`.
+
+The macOS `.dmg`/`.pkg` build script is included and produces installers for
+Intel Macs, Apple Silicon Macs, and a single universal2 installer that runs
+natively on both, but a working macOS artifact must be produced on macOS (or
+the included native CI runners); PyInstaller cannot cross-build that bundle
+from Linux. Windows builds are unsigned and may show SmartScreen's
+unknown-publisher warning until a trusted code-signing certificate and
+reputation are applied.
+
+## Licence
+
+PDF Studio is **free software under the GNU Affero General Public License,
+version 3** (AGPL-3.0-only), copyright (c) 2026 Sandeep Lohani. You may run,
+study, modify and redistribute it, in source or binary form, with no fee.
+
+The reason for the AGPL is PyMuPDF, which is AGPL-3.0 or commercially
+licensed and is linked into the shipped application. The AGPL option was
+chosen, so the whole application is released under the same licence, and
+**the source is published alongside every binary**: GitHub generates the
+source archives for every release tag automatically, and each release note
+names the tag its binaries were built from. See `NOTICE` for the source offer
+and `docs/LICENSING.md` for the full policy.
+
+Third-party components keep their own licences — Qt through PySide6 is
+LGPL-3.0, Tesseract and RapidOCR are Apache-2.0, and the rest are MIT, BSD
+and similar. Their notices ship in every installer and are listed in
+`THIRD_PARTY_NOTICES` and `docs/THIRD_PARTY_INVENTORY.md`.
+
+## Downloads
+
+Every release is a GitHub Release on this repository. The artifacts are:
+
+| Platform | File | Install |
+| --- | --- | --- |
+| Linux (Ubuntu/Debian x86_64) | `pdfstudio_0.1.0_amd64.deb` | `sudo apt install ./pdfstudio_0.1.0_amd64.deb` |
+| Linux (portable) | `pdfstudio_0.1.0_amd64.tar.xz` | `tar -xJf pdfstudio_0.1.0_amd64.tar.xz && ./pdfstudio/run.sh` |
+| Linux (portable, no `xz`) | `pdfstudio_0.1.0_amd64.tar.gz` | `tar -xzf pdfstudio_0.1.0_amd64.tar.gz && ./pdfstudio/run.sh` |
+| Windows (x64) | `pdfstudio_0.1.0_x64.msi` | double-click, or `msiexec /i pdfstudio_0.1.0_x64.msi` |
+
+`SHA256SUMS` is published next to them; check it with
+`sha256sum -c SHA256SUMS`. `RELEASE.txt` describes the artifacts in detail.
+Each artifact is also published under a bare name (`pdfstudio.deb`,
+`pdfstudio.tar.xz`, `pdfstudio.tar.gz`, `pdfstudio.msi`) that always points
+at the current version, so a download link can be kept stable across releases.
+
+The Linux artifacts need the glibc of **Ubuntu 24.04 / Debian 12 or newer**,
+because the Qt libraries they bundle were built against it. Everything else
+they need is inside the application directory.
+
+The Windows MSI is unsigned, so SmartScreen may show an unknown-publisher
+warning. The macOS `.dmg` and `.pkg` are built by the CI workflows from
+`packaging/macos/build_macos.sh`; they are not produced on the Linux build
+host.
 
 ## Quick start
 
@@ -318,22 +375,27 @@ Tests redirect all application state with `PDF_STUDIO_HOME` and run Qt offscreen
 The suite includes recovery-store, encrypted-recovery, external-change, and
 recovery-dialog contracts.
 Some tests are skipped when the relevant external engine is not installed. The
-suite currently has 103 tests, including Office/HTML export, direct text-edit,
-tab-close, home-layout, and text-replacement coverage.
+suite currently has 191 tests, including Office/HTML export, direct text-edit,
+tab-close, home-layout, text-replacement, OCR and legal-contract coverage.
 
 ## Documentation
 
 - `docs/ARCHITECTURE.md` — implementation structure, state, threading, safety,
   storage, testing, and extension points.
-- `docs/PRODUCT_BLUEPRINT.md` — extracted source product/UX/architecture
-  blueprint.
 - `docs/ROADMAP.md` — current capability matrix, release phases, near-term
   backlog, and definition of done.
-- `docs/LICENSE_NOTES.md` — dependency licensing notes.
+- `docs/PACKAGING.md` — how to build every installer, and what each one
+  contains.
+- `docs/TESSERACT.md` — how the bundled Tesseract runtime is built.
+- `docs/LICENSING.md` — the AGPL-3.0 policy, what a redistributor owes, and
+  the third-party obligations.
+- `docs/LICENSE_NOTES.md` — engineering notes on the dependency licences.
+- `docs/TERMS.md`, `docs/PRIVACY.md` — the terms of use and the privacy
+  notice.
 
-## Licensing
+## Licence
 
-PyMuPDF is AGPL-3.0 or commercially licensed. A closed-source or commercial
-distribution needs a licence review before shipping. Qt/PySide6, Tesseract,
-LibreOffice, fonts, and any future packaging components also need their own
-licence review. See `docs/LICENSE_NOTES.md`.
+PDF Studio is free software under the **GNU Affero General Public License,
+version 3** (AGPL-3.0-only). See the [Licence](#licence) section above,
+`LICENSE`, `NOTICE` and `docs/LICENSING.md`.
+

@@ -7,17 +7,24 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.venv-macos-*/
+.venv-windows/
 venv/
 env/
 
 # Packaging output (regenerate with packaging/build_assets.py + platform scripts)
 build/
 dist/
+packaging/tesseract/stage/
+packaging/tesseract/stage-*/
+tesseract-ocr-tesseract-*/
 *.deb
 *.msi
 *.dmg
 *.pkg
 *.AppImage
+*.tar.gz
+*.tar.xz
 
 # Test / tool caches
 .pytest_cache/
@@ -28,17 +35,40 @@ dist/
 coverage.xml
 htmlcov/
 
-# Environments and local secrets
+# Local scratch notes. These files are private working material and are
+# deliberately not published.
+pdfstudio.txt
+*.local
+*.log
+
+# Scratch images from early development. The generated fixtures live in
+# samples/ and are created by scripts/make_samples.py.
+example/
+
+# Private working material: the authors' own product design documents, the
+# video script and the notes that were written while the product was being
+# designed. These are deliberately not published. The patterns are generic on
+# purpose, so the names of the private files are not published either.
+*BLUEPRINT*
+*blueprint*
+*_PRODUCT_*.pdf
+*_PRODUCT_*.docx
+docs/PRODUCT_*.md
+scripts/extract_*.py
+aio_*.txt
+Icon/Icon.AppIcon
+
+# Credentials that must never be committed
 .env
 .env.*
 !.env.example
 *.pem
 *.key
-
-# Local scratch notes (may contain credentials) - keep out of the repository
-pdfstudio.txt
-*.local
-*.log
+nvapi-*
+hf_*
+sk-*
+ghp_*
+github_pat_*
 
 # Editor / OS noise
 .vscode/

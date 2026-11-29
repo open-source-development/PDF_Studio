@@ -1,0 +1,926 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Tests for the packaging helpers.
+
+The installer tooling has to work on machines that are not the build machine,
+so the Mach-O parsing and the universal2 merge are exercised against
+synthetic files instead of real application bundles.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGING = ROOT / "packaging"
+
+
+def _load(module_name: str, path: Path):
+    """Load a packaging module by path.
+
+    The repository has a top-level directory called ``packaging`` that
+    collides with the PyPI ``packaging`` library, so the modules are loaded
+    from their file instead of by name.
+    """
+
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+macho = _load("pdfstudio_test_macho", PACKAGING / "macho.py")
+verify_bundle = _load("pdfstudio_test_verify", PACKAGING / "verify_bundle.py")
+elfdeps = _load("pdfstudio_test_elfdeps", PACKAGING / "elfdeps.py")
+bundle_system_libs = _load(
+    "pdfstudio_test_bundle_system_libs",
+    PACKAGING / "linux" / "bundle_system_libs.py",
+)
+merge_universal2 = _load(
+    "pdfstudio_test_merge", PACKAGING / "macos" / "merge_universal2.py"
+)
+write_checksums = _load(
+    "pdfstudio_test_checksums", PACKAGING / "write_checksums.py"
+)
+write_release_notes = _load(
+    "pdfstudio_test_release_notes", PACKAGING / "write_release_notes.py"
+)
+
+
+# ---------------------------------------------------------------------------
+# Synthetic Mach-O files
+# ---------------------------------------------------------------------------
+
+MH_MAGIC_64 = 0xFEEDFACF
+FAT_MAGIC = 0xCAFEBABE
+
+CPU_TYPE_X86_64 = 0x01000007
+CPU_TYPE_ARM64 = 0x0100000C
+
+
+def _thin_macho(cputype: int, payload: bytes = b"payload") -> bytes:
+    """Build a minimal 64-bit thin Mach-O header."""
+
+    header = struct.pack(
+        "<IiiIIIII",
+        MH_MAGIC_64,
+        cputype,
+        3,
+        6,  # MH_EXECUTE
+        0,  # ncmds
+        0,  # sizeofcmds
+        0,  # flags
+        0,  # reserved
+    )
+    return header + payload
+
+
+def _fat_macho(entries: list[tuple[int, bytes]]) -> bytes:
+    """Build a fat Mach-O file containing the given architecture slices."""
+
+    header_size = 8 + len(entries) * 20
+    offset = header_size
+    slices = []
+    table = struct.pack(">II", FAT_MAGIC, len(entries))
+    for cputype, payload in entries:
+        table += struct.pack(">iiIII", cputype, 3, offset, len(payload), 14)
+        slices.append(payload)
+        offset += len(payload)
+    return table + b"".join(slices)
+
+
+# ---------------------------------------------------------------------------
+# Mach-O parsing
+# ---------------------------------------------------------------------------
+
+
+def test_read_macho_detects_a_thin_x86_64_binary(tmp_path):
+    binary = tmp_path / "thin-x86_64"
+    binary.write_bytes(_thin_macho(CPU_TYPE_X86_64))
+
+    info = macho.read_macho(binary)
+
+    assert info is not None
+    assert info.arches == {"x86_64"}
+    assert not info.fat
+    assert not info.is_universal
+
+
+def test_read_macho_detects_a_thin_arm64_binary(tmp_path):
+    binary = tmp_path / "thin-arm64"
+    binary.write_bytes(_thin_macho(CPU_TYPE_ARM64))
+
+    info = macho.read_macho(binary)
+
+    assert info is not None
+    assert info.arches == {"arm64"}
+
+
+def test_read_macho_detects_a_universal_binary(tmp_path):
+    binary = tmp_path / "universal"
+    binary.write_bytes(
+        _fat_macho([(CPU_TYPE_X86_64, b"x86"), (CPU_TYPE_ARM64, b"arm")])
+    )
+
+    info = macho.read_macho(binary)
+
+    assert info is not None
+    assert info.fat
+    assert info.arches == {"x86_64", "arm64"}
+    assert info.is_universal
+
+
+def test_read_macho_ignores_non_macho_files(tmp_path):
+    other = tmp_path / "notes.txt"
+    other.write_text("this is not a binary")
+
+    assert macho.read_macho(other) is None
+    assert not macho.is_macho(other)
+
+
+def test_read_macho_handles_a_missing_file(tmp_path):
+    assert macho.read_macho(tmp_path / "absent") is None
+
+
+def test_describe_arches(tmp_path):
+    binary = tmp_path / "thin"
+    binary.write_bytes(_thin_macho(CPU_TYPE_ARM64))
+
+    assert "arm64" in macho.describe_arches(binary)
+    assert macho.describe_arches(tmp_path / "absent") == "not Mach-O"
+
+
+# ---------------------------------------------------------------------------
+# universal2 merge
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_lipo(tmp_path, monkeypatch):
+    """Provide a stand-in for lipo that concatenates the two inputs."""
+
+    implementation = tmp_path / "lipo_impl.py"
+    implementation.write_text(
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "output = args[args.index('-output') + 1]\n"
+        "inputs = [arg for arg in args[1:args.index('-output')] if arg != '-create']\n"
+        "data = b''\n"
+        "for path in inputs:\n"
+        "    data += open(path, 'rb').read()\n"
+        "open(output, 'wb').write(data)\n"
+    )
+
+    if sys.platform == "win32":
+        command = tmp_path / "lipo.bat"
+        command.write_text(
+            f'@python "{implementation}" %*\n'
+        )
+    else:
+        command = tmp_path / "lipo"
+        command.write_text(
+            f'#!/usr/bin/env python3\n'
+            f'import runpy, sys\n'
+            f'sys.argv[0] = "{implementation}"\n'
+            f'runpy.run_path("{implementation}", run_name="__main__")\n'
+        )
+    command.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    return command
+
+
+def _make_app(app: Path, arch_cputype: int, extra: dict[str, bytes] | None = None):
+    """Create a small fake application bundle for one architecture."""
+
+    frameworks = app / "Contents" / "Frameworks"
+    resources = app / "Contents" / "Resources"
+    frameworks.mkdir(parents=True)
+    resources.mkdir(parents=True)
+
+    (frameworks / "libpython3.12.dylib").write_bytes(_thin_macho(arch_cputype))
+    (frameworks / "module.so").write_bytes(_thin_macho(arch_cputype))
+    (resources / "data.txt").write_text("architecture neutral")
+    (resources / "legal").mkdir()
+    (resources / "legal" / "LICENSE").write_text("licence")
+    for relative, payload in (extra or {}).items():
+        target = frameworks / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+
+
+def test_merge_universal2_combines_both_architectures(tmp_path, fake_lipo):
+    intel = tmp_path / "intel" / "PDF Studio.app"
+    arm64 = tmp_path / "arm64" / "PDF Studio.app"
+    _make_app(intel, CPU_TYPE_X86_64)
+    _make_app(arm64, CPU_TYPE_ARM64)
+    output = tmp_path / "universal2" / "PDF Studio.app"
+
+    report = merge_universal2.merge_bundles(intel, arm64, output)
+
+    assert report.ok, report.failures
+    assert (output / "Contents" / "Resources" / "data.txt").read_text() == (
+        "architecture neutral"
+    )
+    assert (output / "Contents" / "Resources" / "legal" / "LICENSE").is_file()
+    assert (output / "Contents" / "Frameworks" / "libpython3.12.dylib").is_file()
+
+
+def test_merge_universal2_reports_an_architecture_specific_library(
+    tmp_path, fake_lipo
+):
+    intel = tmp_path / "intel" / "PDF Studio.app"
+    arm64 = tmp_path / "arm64" / "PDF Studio.app"
+    _make_app(intel, CPU_TYPE_X86_64)
+    _make_app(arm64, CPU_TYPE_ARM64)
+    # A native library that only exists for Intel cannot be represented in a
+    # universal binary, so the merge has to fail loudly.
+    (arm64 / "Contents" / "Frameworks" / "intel-only.so").write_bytes(
+        _thin_macho(CPU_TYPE_X86_64)
+    )
+    output = tmp_path / "universal2" / "PDF Studio.app"
+
+    report = merge_universal2.merge_bundles(intel, arm64, output)
+
+    assert not report.ok
+    assert any(
+        name.endswith("intel-only.so") for name in report.arch_only
+    ), report.arch_only
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="creating symlinks needs Developer Mode or elevated privileges",
+)
+def test_merge_universal2_preserves_symlinks(tmp_path, fake_lipo):
+    intel = tmp_path / "intel" / "PDF Studio.app"
+    arm64 = tmp_path / "arm64" / "PDF Studio.app"
+    _make_app(intel, CPU_TYPE_X86_64)
+    _make_app(arm64, CPU_TYPE_ARM64)
+    for app in (intel, arm64):
+        frameworks = app / "Contents" / "Frameworks"
+        (frameworks / "libpython3.12.dylib").rename(
+            frameworks / "libpython3.12.1.0.dylib"
+        )
+        os.symlink(
+            "libpython3.12.1.0.dylib", frameworks / "libpython3.12.dylib"
+        )
+    output = tmp_path / "universal2" / "PDF Studio.app"
+
+    report = merge_universal2.merge_bundles(intel, arm64, output)
+
+    assert report.ok, report.failures
+    link = output / "Contents" / "Frameworks" / "libpython3.12.dylib"
+    assert link.is_symlink()
+    assert os.readlink(link) == "libpython3.12.1.0.dylib"
+
+
+# ---------------------------------------------------------------------------
+# Bundle verification
+# ---------------------------------------------------------------------------
+
+
+def _make_minimal_bundle(root: Path) -> Path:
+    """Create a bundle that satisfies every required check."""
+
+    internal = root / "_internal"
+    internal.mkdir(parents=True)
+
+    (root / "pdfstudio").write_bytes(_thin_macho(CPU_TYPE_X86_64))
+    (root / "pdfstudio").chmod(0o755)
+
+    (internal / "libpython3.12.so.1.0").write_bytes(b"python")
+    dynload = internal / "python3.12" / "lib-dynload"
+    dynload.mkdir(parents=True)
+    (dynload / "_json.cpython-312-x86_64-linux-gnu.so").write_bytes(b"module")
+
+    pyside = internal / "PySide6"
+    pyside.mkdir()
+    (pyside / "QtCore.abi3.so").write_bytes(b"pyside")
+
+    qt = pyside / "Qt" / "lib"
+    qt.mkdir(parents=True)
+    (qt / "libQt6Core.so.6").write_bytes(b"qt")
+
+    plugins = pyside / "Qt" / "plugins" / "platforms"
+    plugins.mkdir(parents=True)
+    (plugins / "libqxcb.so").write_bytes(b"plugin")
+
+    fitz = internal / "fitz"
+    fitz.mkdir()
+    (fitz / "__init__.py").write_text("")
+
+    onnx = internal / "onnxruntime"
+    onnx.mkdir()
+    (onnx / "__init__.py").write_text("")
+
+    models = internal / "rapidocr_onnxruntime" / "models"
+    models.mkdir(parents=True)
+    (models / "ch_PP-OCRv4_det_infer.onnx").write_bytes(b"model")
+
+    pil = internal / "PIL"
+    pil.mkdir()
+    (pil / "__init__.py").write_text("")
+
+    for package in ("docx", "openpyxl", "pptx"):
+        directory = internal / package
+        directory.mkdir()
+        (directory / "__init__.py").write_text("")
+
+    legal = internal / "pdf_studio" / "legal"
+    legal.mkdir(parents=True)
+    (legal / "LICENSE").write_text("licence")
+    (legal / "NOTICE").write_text("notice")
+    (legal / "THIRD_PARTY_NOTICES").write_text("notices")
+
+    tesseract = internal / "pdf_studio" / "tesseract"
+    (tesseract / "bin").mkdir(parents=True)
+    (tesseract / "bin" / "tesseract").write_bytes(b"tesseract")
+    (tesseract / "bin" / "tesseract").chmod(0o755)
+    (tesseract / "share" / "tessdata").mkdir(parents=True)
+    (tesseract / "share" / "tessdata" / "eng.traineddata").write_bytes(b"data")
+
+    return root
+
+
+def test_verify_bundle_accepts_a_complete_bundle(tmp_path):
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+
+    checks, executable = verify_bundle.verify(bundle)
+
+    failures = [check for check in checks if not check.passed]
+    assert not failures, [check.detail for check in failures]
+    assert executable is not None
+
+
+def test_verify_bundle_detects_a_missing_ocr_runtime(tmp_path):
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+    for model in (bundle / "_internal" / "rapidocr_onnxruntime" / "models").iterdir():
+        model.unlink()
+
+    checks, _ = verify_bundle.verify(bundle)
+
+    names = {check.name: check.passed for check in checks}
+    assert names["RapidOCR models"] is False
+
+
+def test_verify_bundle_treats_tesseract_as_optional_by_default(tmp_path):
+    """A developer bundle may leave the OCR runtime out."""
+
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+    shutil.rmtree(bundle / "_internal" / "pdf_studio" / "tesseract")
+
+    checks, _ = verify_bundle.verify(bundle)
+
+    names = {check.name: check.passed for check in checks}
+    assert names["Tesseract executable"] is True
+    assert names["Tesseract language data"] is True
+
+
+def test_verify_bundle_can_require_the_tesseract_runtime(tmp_path):
+    """A released installer has to carry the OCR runtime."""
+
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+    shutil.rmtree(bundle / "_internal" / "pdf_studio" / "tesseract")
+
+    checks, _ = verify_bundle.verify(bundle, require_tesseract=True)
+
+    names = {check.name: check.passed for check in checks}
+    assert names["Tesseract executable"] is False
+    assert names["Tesseract language data"] is False
+
+
+def test_verify_bundle_accepts_a_bundle_with_the_tesseract_runtime(tmp_path):
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+
+    checks, _ = verify_bundle.verify(bundle, require_tesseract=True)
+
+    failures = [check for check in checks if not check.passed]
+    assert not failures, [check.detail for check in failures]
+
+
+def test_verify_bundle_detects_a_missing_legal_document(tmp_path):
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+    (bundle / "_internal" / "pdf_studio" / "legal" / "LICENSE").unlink()
+
+    checks, _ = verify_bundle.verify(bundle)
+
+    legal = [check for check in checks if check.name == "Legal documents"]
+    assert legal and legal[0].passed is False
+
+
+def test_verify_bundle_detects_a_missing_source_offer(tmp_path):
+    """AGPL-3.0 section 6 needs the NOTICE next to the licence."""
+
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+    (bundle / "_internal" / "pdf_studio" / "legal" / "NOTICE").unlink()
+
+    checks, _ = verify_bundle.verify(bundle)
+
+    legal = [check for check in checks if check.name == "Legal documents"]
+    assert legal and legal[0].passed is False
+    assert "NOTICE" in legal[0].detail
+
+
+def test_verify_bundle_reports_a_missing_executable(tmp_path):
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+    (bundle / "pdfstudio").unlink()
+
+    checks, executable = verify_bundle.verify(bundle)
+
+    assert executable is None
+    assert any(
+        check.name == "Application executable" and not check.passed
+        for check in checks
+    )
+
+
+def test_verify_bundle_cli_returns_zero_for_a_complete_bundle(tmp_path):
+    bundle = _make_minimal_bundle(tmp_path / "bundle")
+
+    result = subprocess.run(
+        [sys.executable, str(PACKAGING / "verify_bundle.py"), str(bundle)],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "self-contained" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# The Linux bundle
+# ---------------------------------------------------------------------------
+
+
+def test_remove_duplicate_links_removes_a_link_to_another_directory(tmp_path):
+    """A library may only have one path inside the bundle.
+
+    ``$ORIGIN`` in a run path is the directory the loader opened the file
+    from, so a library that is reachable under two names gets a run path
+    that points at the wrong directories.
+    """
+
+    bundle = tmp_path / "bundle"
+    (bundle / "_internal" / "wheel.libs").mkdir(parents=True)
+    target = bundle / "_internal" / "wheel.libs" / "libthing.so.1"
+    target.write_bytes(b"elf")
+    link = bundle / "_internal" / "libthing.so.1"
+    link.symlink_to(Path("wheel.libs") / "libthing.so.1")
+
+    removed = bundle_system_libs.remove_duplicate_links(bundle)
+
+    assert removed == ["_internal/libthing.so.1"]
+    assert not link.exists()
+    assert target.exists()
+
+
+def test_remove_duplicate_links_keeps_a_link_next_to_its_target(tmp_path):
+    """A link in the same directory names the same ``$ORIGIN``."""
+
+    bundle = tmp_path / "bundle"
+    (bundle / "_internal").mkdir(parents=True)
+    target = bundle / "_internal" / "libthing.so.1.2.3"
+    target.write_bytes(b"elf")
+    link = bundle / "_internal" / "libthing.so.1"
+    link.symlink_to(Path("libthing.so.1.2.3"))
+
+    removed = bundle_system_libs.remove_duplicate_links(bundle)
+
+    assert removed == []
+    assert link.is_symlink()
+
+
+def test_remove_duplicate_links_keeps_a_link_that_points_outside(tmp_path):
+    """A link to a file outside the bundle is not ours to remove."""
+
+    bundle = tmp_path / "bundle"
+    (bundle / "_internal").mkdir(parents=True)
+    outside = tmp_path / "libthing.so.1"
+    outside.write_bytes(b"elf")
+    link = bundle / "_internal" / "libthing.so.1"
+    link.symlink_to(outside)
+
+    removed = bundle_system_libs.remove_duplicate_links(bundle)
+
+    assert removed == []
+    assert link.is_symlink()
+
+
+def test_search_directories_expands_origin(tmp_path):
+    """``$ORIGIN`` stands for the directory the file was opened from."""
+
+    library = tmp_path / "_internal" / "lib" / "libthing.so"
+    directories = elfdeps.search_directories(
+        library, ["$ORIGIN", "$ORIGIN/../syslibs", "/usr/lib"]
+    )
+
+    assert directories[0] == tmp_path / "_internal" / "lib"
+    assert directories[1] == tmp_path / "_internal" / "syslibs"
+    assert directories[2] == Path("/usr/lib")
+
+
+def test_relative_runpath_entries_are_reported():
+    """A run path entry that is relative to the working directory is unusable."""
+
+    entries = ["$ORIGIN", "$ORIGIN/lib", "/usr/lib", "../elsewhere"]
+
+    assert elfdeps.relative_runpath_entries(entries) == ["../elsewhere"]
+
+
+def _system_library(name: str) -> Path | None:
+    """The path of a system library, as the dynamic linker would find it."""
+
+    try:
+        output = subprocess.run(
+            ["ldconfig", "-p"], capture_output=True, text=True, check=False
+        ).stdout
+    except OSError:
+        return None
+    for line in output.splitlines():
+        if "=>" not in line:
+            continue
+        left, right = line.split("=>", 1)
+        if left.strip().split()[0] != name:
+            continue
+        path = right.strip().split(" (")[0]
+        if "i386" in path or "i686" in path or "32" in Path(path).parent.parts:
+            # The 32 bit library is not the one we are looking for.
+            continue
+        return Path(path)
+    return None
+
+
+def _copy_with_dependencies(source: Path, target: Path, seen: set[str]) -> None:
+    """Copy a library and everything it needs into the bundle."""
+
+    if source.name in seen:
+        return
+    seen.add(source.name)
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source.resolve(), target / source.name)
+    for needed in elfdeps.read_needed(source.resolve()):
+        if needed in elfdeps.GLIBC_CORE:
+            continue
+        dependency = _system_library(needed)
+        if dependency is not None:
+            _copy_with_dependencies(dependency, target, seen)
+
+
+def test_missing_dependencies_reports_a_library_outside_the_bundle(tmp_path):
+    """The check only accepts a library that is really inside the bundle."""
+
+    source = Path("/lib/x86_64-linux-gnu/libxcb.so.1")
+    if not source.is_file():
+        pytest.skip("libxcb is not available on this machine")
+
+    bundle = tmp_path / "bundle"
+    (bundle / "_internal" / "syslibs").mkdir(parents=True)
+    library = bundle / "_internal" / "syslibs" / "libxcb.so.1"
+    library.write_bytes(source.read_bytes())
+
+    runpaths = {
+        path: ["$ORIGIN", "$ORIGIN/../syslibs"]
+        for path in elfdeps.elf_files(bundle)
+    }
+    missing = elfdeps.missing_dependencies(bundle, runpaths=runpaths)
+
+    # libxcb needs libXau, which is not in the bundle.
+    assert any(soname == "libXau.so.6" for _, soname in missing)
+
+
+def test_missing_dependencies_accepts_a_library_inside_the_bundle(tmp_path):
+    """A library that is in the bundle is not reported."""
+
+    source = Path("/lib/x86_64-linux-gnu/libxcb.so.1")
+    if not source.is_file():
+        pytest.skip("libxcb is not available on this machine")
+
+    bundle = tmp_path / "bundle"
+    library_dir = bundle / "_internal" / "syslibs"
+    library_dir.mkdir(parents=True)
+    _copy_with_dependencies(source, library_dir, set())
+
+    runpaths = {
+        path: ["$ORIGIN", "$ORIGIN/../syslibs"]
+        for path in elfdeps.elf_files(bundle)
+    }
+    missing = elfdeps.missing_dependencies(bundle, runpaths=runpaths)
+
+    assert [soname for _, soname in missing] == []
+
+
+# Checksums and release notes
+# ---------------------------------------------------------------------------
+
+
+def test_write_checksums_lists_every_installer(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "pdfstudio.deb").write_bytes(b"deb")
+    (dist / "pdfstudio_0.1.0_amd64.deb").write_bytes(b"deb")
+    (dist / "pdfstudio.msi").write_bytes(b"msi")
+    (dist / "pdfstudio_0.1.0_x64.dmg").write_bytes(b"dmg")
+    (dist / "pdfstudio_0.1.0_arm64.pkg").write_bytes(b"pkg")
+    # The one-folder build output is not an installer and must be left out.
+    (dist / "pdfstudio").mkdir()
+
+    assert write_checksums.main(["--dist", str(dist)]) == 0
+
+    lines = (dist / "SHA256SUMS").read_text().strip().splitlines()
+    names = [line.split("  ", 1)[1] for line in lines]
+    assert names == [
+        "pdfstudio.deb",
+        "pdfstudio_0.1.0_amd64.deb",
+        "pdfstudio.msi",
+        "pdfstudio_0.1.0_x64.dmg",
+        "pdfstudio_0.1.0_arm64.pkg",
+    ]
+    for line in lines:
+        digest, name = line.split("  ", 1)
+        assert len(digest) == 64
+        assert digest == write_checksums.sha256(dist / name)
+
+
+def test_write_checksums_fails_without_installers(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+
+    assert write_checksums.main(["--dist", str(dist)]) == 1
+    assert not (dist / "SHA256SUMS").exists()
+
+
+def test_release_notes_only_list_present_installers(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "pdfstudio_0.1.0_amd64.deb").write_bytes(b"deb")
+
+    notes = write_release_notes.build_release_notes(dist, "0.1.0")
+
+    assert "Linux (Ubuntu/Debian x86_64)" in notes
+    assert "pdfstudio_0.1.0_amd64.deb" in notes
+    # The macOS installers are not in this folder, so they must not be
+    # advertised as if they were downloadable.
+    assert "macOS (Apple Silicon, arm64)" not in notes
+
+
+def test_release_notes_describe_every_platform(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for name in (
+        "pdfstudio_0.1.0_amd64.deb",
+        "pdfstudio_0.1.0_x64.msi",
+        "pdfstudio_0.1.0_x64.dmg",
+        "pdfstudio_0.1.0_x64.pkg",
+        "pdfstudio_0.1.0_arm64.dmg",
+        "pdfstudio_0.1.0_arm64.pkg",
+        "pdfstudio_0.1.0_universal2.dmg",
+        "pdfstudio_0.1.0_universal2.pkg",
+    ):
+        (dist / name).write_bytes(b"payload")
+
+    notes = write_release_notes.build_release_notes(dist, "0.1.0")
+
+    for expected in (
+        "Linux (Ubuntu/Debian x86_64)",
+        "Windows (x64)",
+        "macOS (Apple Silicon, arm64)",
+        "macOS (Intel, x86_64)",
+        "macOS (universal2",
+    ):
+        assert expected in notes
+
+
+def test_release_notes_state_that_nothing_must_be_installed(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "pdfstudio_0.1.0_amd64.deb").write_bytes(b"deb")
+
+    notes = write_release_notes.build_release_notes(dist, "0.1.0")
+
+    assert "does not have to install" in notes
+    assert "Python, Tesseract" in notes
+
+
+# ---------------------------------------------------------------------------
+# The macOS build script
+# ---------------------------------------------------------------------------
+
+BUILD_SCRIPT = PACKAGING / "macos" / "build_macos.sh"
+
+
+def _fake_repository(tmp_path: Path) -> Path:
+    """Copy the packaging tree into an isolated directory.
+
+    The build script derives its project root from its own location and
+    creates a virtual environment there. Running it against the real
+    repository would rewrite the developer's virtual environment, so the
+    script is exercised against a copy instead.
+    """
+
+    import shutil
+
+    root = tmp_path / "repo"
+    (root / "packaging").mkdir(parents=True)
+    shutil.copytree(PACKAGING, root / "packaging" / "packaging", dirs_exist_ok=True)
+    shutil.copytree(
+        PACKAGING / "macos", root / "packaging" / "macos", dirs_exist_ok=True
+    )
+    return root
+
+
+def _fake_macos_tools(tmp_path: Path, host_arch: str = "arm64") -> Path:
+    """Create a directory of stand-ins for the macOS command-line tools."""
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    uname = bin_dir / "uname"
+    uname.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        '  -s) echo "Darwin" ;;\n'
+        f'  -m) echo "{host_arch}" ;;\n'
+        '  *) echo "Darwin" ;;\n'
+        "esac\n"
+    )
+    uname.chmod(0o755)
+
+    for name in ("codesign", "hdiutil", "pkgbuild", "productbuild", "arch"):
+        tool = bin_dir / name
+        tool.write_text("#!/usr/bin/env bash\nexit 0\n")
+        tool.chmod(0o755)
+
+    return bin_dir
+
+
+def _fake_python(bin_dir: Path, reports_arch: str) -> Path:
+    """Create a stand-in Python that reports one fixed architecture.
+
+    It answers only the two queries the build script makes before it starts
+    a real build: the architecture of the interpreter and the application
+    version.
+    """
+
+    python = bin_dir / "python3"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "args=\"$*\"\n"
+        'case "$args" in\n'
+        "  *platform.machine*)\n"
+        f'    echo "{reports_arch}"; exit 0 ;;\n'
+        "  *__version__*)\n"
+        '    echo "0.1.0"; exit 0 ;;\n'
+        "esac\n"
+        "if [[ \"$args\" == *\"-m venv\"* ]]; then\n"
+        "  target=\"${args##*-m venv }\"\n"
+        "  mkdir -p \"$target/bin\"\n"
+        "  cp \"$0\" \"$target/bin/python\"\n"
+        "  chmod 755 \"$target/bin/python\"\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    python.chmod(0o755)
+    return python
+
+
+def _run_build_script(
+    tmp_path: Path,
+    *arguments: str,
+    host_arch: str = "arm64",
+    python_arch: str | None = None,
+):
+    """Run the macOS build script with the macOS tools stubbed out.
+
+    The script runs against an isolated copy of the repository so that it
+    cannot touch the real virtual environment.
+    """
+
+    repo = _fake_repository(tmp_path)
+    bin_dir = _fake_macos_tools(tmp_path, host_arch)
+    environment = dict(os.environ)
+    environment["PATH"] = f"{bin_dir}{os.pathsep}{environment['PATH']}"
+
+    if python_arch is not None:
+        fake = _fake_python(bin_dir, python_arch)
+        environment["PDFSTUDIO_PYTHON"] = str(fake)
+
+    return subprocess.run(
+        ["bash", str(repo / "packaging" / "macos" / "build_macos.sh"), *arguments],
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=str(repo),
+        timeout=120,
+    )
+
+
+# The macOS build script is a POSIX shell script and is only exercised on
+# the systems that can run it.
+requires_posix_shell = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the macOS build script needs a POSIX shell",
+)
+
+
+@requires_posix_shell
+def test_build_script_rejects_an_unknown_architecture(tmp_path):
+    result = _run_build_script(tmp_path, "--arch", "mips")
+
+    assert result.returncode == 1
+    assert "unknown architecture" in result.stderr
+
+
+def test_build_script_reports_a_missing_python_for_an_impossible_architecture(
+    tmp_path,
+):
+    # An Intel Mac cannot build an Apple Silicon bundle, and the script has
+    # to say so instead of producing a broken installer.
+    result = _run_build_script(
+        tmp_path, "--arch", "arm64", host_arch="x86_64", python_arch="x86_64"
+    )
+
+    assert result.returncode == 1
+    assert (
+        "arm64 cannot be built on an Intel Mac" in result.stderr
+        or "no Python" in result.stderr
+    )
+
+
+def test_build_script_explains_the_rosetta_requirement(tmp_path):
+    # The host has an Apple Silicon interpreter but no Intel one, so the
+    # script has to point at Rosetta and at the python.org installer.
+    result = _run_build_script(
+        tmp_path,
+        "--arch",
+        "x86_64",
+        host_arch="arm64",
+        python_arch="arm64",
+    )
+
+    assert result.returncode == 1
+    assert "Rosetta" in result.stderr
+    assert "python.org" in result.stderr
+
+
+def test_build_script_parses_the_architecture_list(tmp_path):
+    """Check the architecture list parser directly.
+
+    The parser is extracted from the script so that it can be exercised
+    without running a build.
+    """
+
+    source = BUILD_SCRIPT.read_text()
+    start = source.index("build_arch_list() {")
+    end = source.index("\n}\n", start) + len("\n}\n")
+    function = source[start:end]
+
+    script = tmp_path / "arch_list_test.sh"
+    script.write_text(
+        'HOST_ARCH="arm64"\n'
+        "fail() { echo \"error: $*\" >&2; exit 1; }\n"
+        f"{function}\n"
+        'build_arch_list "host"\n'
+        'build_arch_list "x86_64,arm64"\n'
+        'build_arch_list "universal2"\n'
+        'build_arch_list "arm64, x86_64"\n'
+    )
+
+    result = subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [
+        "arm64",
+        "x86_64",
+        "arm64",
+        "universal2",
+        "arm64",
+        "x86_64",
+    ]

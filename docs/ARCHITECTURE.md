@@ -5,8 +5,8 @@ PySide6, PyMuPDF, Pillow, and SQLite. It is one application with contextual
 workspaces, not a collection of separate tools.
 
 This document describes the implementation that exists in the repository. The
-product requirements live in `docs/PRODUCT_BLUEPRINT.md`; planned work and
-capability gaps are tracked in `docs/ROADMAP.md`.
+scope of the product and the gap between what is planned and what is shipped
+are tracked in `docs/ROADMAP.md`.
 
 ## 1. Design constraints
 
@@ -90,7 +90,7 @@ PyMuPDF objects into the plain dataclasses in `core/types.py`.
 | `tests/` | Unit, service, UI-contract, and offscreen main-window tests. |
 | `scripts/make_samples.py` | Deterministic synthetic PDF and image fixtures. |
 | `scripts/smoke_workflows.py` | Manual offscreen end-to-end workflow smoke. |
-| `scripts/extract_blueprint.py` | Regenerates the Markdown copy of the source .docx blueprint. |
+| `scripts/render_legal_docs.py` | Regenerates the bundled licence and legal texts. |
 
 ## 4. Document session and undo
 

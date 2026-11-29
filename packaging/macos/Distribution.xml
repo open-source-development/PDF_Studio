@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Installer presentation for the PDF Studio macOS package.
+
+    productbuild renders this into the final .pkg, so the user sees a proper
+    installer window with a title, an installation destination and a summary
+    instead of an anonymous package drop. The version placeholder is replaced
+    by packaging/macos/build_macos.sh.
+-->
+<installer-gui-script minSpecVersion="2">
+    <title>PDF Studio</title>
+    <organization>com.pdfstudio.app</organization>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="false"/>
+    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.pdfstudio.app"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.pdfstudio.app" visible="false">
+        <pkg-ref id="com.pdfstudio.app"/>
+    </choice>
+    <pkg-ref id="com.pdfstudio.app" version="__VERSION__" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>

@@ -1,8 +1,27 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 # Build pdfstudio.msi on Windows.
 #
 # Prerequisites:
 #   * Python 3.11+ with a .venv containing the project dependencies and PyInstaller
 #   * WiX Toolset v3.14 (heat.exe, candle.exe, light.exe) on PATH
+#   * the Windows Tesseract runtime, staged by the fetch script or by hand
+#     (the build stops instead of silently shipping a bundle without OCR)
 #   * Optional: Windows SDK signtool.exe, and a code-signing certificate
 #
 # Unsigned builds are valid MSI files but Windows SmartScreen may show an
@@ -38,7 +57,35 @@ $SourceDir = Join-Path $DistDir "pdfstudio"
 $Msi = Join-Path $DistDir "pdfstudio.msi"
 $VersionedMsi = Join-Path $DistDir "pdfstudio_${Version}_x64.msi"
 
-& $Python "packaging\build_assets.py"
+# OCR is part of what the installer promises, so the native Tesseract runtime
+# has to be present before PyInstaller runs. Locate the stage, check that it is
+# the Windows one, and hand it to the spec through the environment. Without
+# this the bundle would fall back to a system Tesseract, which a freshly
+# installed Windows machine does not have.
+$DefaultStage = Join-Path $Root "packaging\tesseract\stage-win"
+$TesseractStage = if ($env:PDFSTUDIO_TESSERACT_STAGE) {
+    $env:PDFSTUDIO_TESSERACT_STAGE
+} else {
+    $DefaultStage
+}
+if (-not $TesseractStage) {
+    throw "PDFSTUDIO_TESSERACT_STAGE is set but empty."
+}
+if (-not (Test-Path -LiteralPath $TesseractStage)) {
+    throw "The Windows Tesseract runtime was not found at $TesseractStage. Stage it with packaging\tesseract\fetch_windows_tesseract.py --output packaging\tesseract\stage-win before building the MSI."
+}
+$TesseractStage = (Resolve-Path -LiteralPath $TesseractStage).Path -replace '\\$', ''
+$Executable = Join-Path $TesseractStage "bin\tesseract.exe"
+$LanguageData = Join-Path $TesseractStage "share\tessdata\eng.traineddata"
+if (-not (Test-Path -LiteralPath $Executable)) {
+    throw "The Windows Tesseract runtime is missing ($Executable). Stage it with packaging\tesseract\fetch_windows_tesseract.py --output packaging\tesseract\stage-win before building the MSI."
+}
+if (-not (Test-Path -LiteralPath $LanguageData)) {
+    throw "The English OCR model is missing ($LanguageData); the bundled Tesseract would not be usable."
+}
+$env:PDFSTUDIO_TESSERACT_STAGE = $TesseractStage
+
+& $Python "packaging\build_assets.py" --only-if-changed
 Remove-Item -Recurse -Force (Join-Path $Root "build\pdfstudio"), $SourceDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $BuildDir, $DistDir | Out-Null
 
@@ -101,6 +148,15 @@ if ($SignCert) {
 }
 
 Copy-Item $Msi $VersionedMsi -Force
+
+# Gate the build on the self-containment check. A package that is missing the
+# Python runtime, the OCR models or the Tesseract runtime would still install
+# cleanly, so the files are inspected before the installer is published.
+& $Python "$Root\packaging\verify_bundle.py" $SourceDir --smoke-test --require-tesseract
+if ($LASTEXITCODE -ne 0) { throw "The bundle is not self-contained; the MSI was not published." }
+
+& $Python "$Root\packaging\write_checksums.py"
+
 Write-Host ""
 Write-Host "Built: $Msi"
 Write-Host "Versioned: $VersionedMsi"

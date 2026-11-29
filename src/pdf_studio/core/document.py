@@ -1,3 +1,20 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """Document session: modification tracking, undo, and application-level commands.
 
 The UI never mutates a PDF directly. Every operation that can change the file goes
@@ -598,6 +615,60 @@ class DocumentSession(QObject):
 
     def redact(self, page: int, rects: Sequence[Sequence[float]]) -> None:
         self._run("Redact content", lambda: self._engine.redact(page, rects))
+
+    def ocr_pages_needing_recognition(self) -> list[int]:
+        """Pages that hold a scan with no searchable text layer."""
+        try:
+            from pdf_studio.services.ocr import detect_ocr_pages
+
+            return detect_ocr_pages(self._engine)
+        except Exception:
+            return []
+
+    def run_ocr(
+        self,
+        *,
+        pages: Sequence[int] | None = None,
+        language: str = "eng",
+        dpi: int = 300,
+        preference: str = "auto",
+        force: bool = False,
+        progress=None,
+    ):
+        """Recognise text in the open document and add it to this session.
+
+        The recognised text becomes part of the document being edited, so it
+        can be corrected with click-to-edit or find and replace straight away.
+        The run goes through the normal command path, so it can be undone.
+        """
+        from pdf_studio.services.ocr import ocr_pages_in_place
+
+        return self._run(
+            "Recognise text",
+            lambda: ocr_pages_in_place(
+                self._engine,
+                pages=pages,
+                language=language,
+                dpi=dpi,
+                preference=preference,
+                force=force,
+                progress=progress,
+            ),
+        )
+
+    def apply_ocr_recognition(self, recognition) -> int:
+        """Insert text recognised from a snapshot into this session.
+
+        Recognition happens on a background thread against an immutable copy;
+        this step writes the result into the open document and runs on the UI
+        thread. It uses the normal command path, so the run can be undone.
+        """
+        from pdf_studio.services.ocr import apply_recognition
+
+        return self._run(
+            "Recognise text",
+            lambda: apply_recognition(self._engine, recognition),
+        )
 
     def set_metadata(self, metadata: Metadata) -> None:
         self._run("Update metadata", lambda: self._engine.set_metadata(metadata))

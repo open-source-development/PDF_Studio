@@ -1,3 +1,20 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """Palette-aware SVG icons.
 
 Icons come from Lucide (ISC). We recolour them at load time instead of shipping
@@ -16,6 +33,11 @@ from PySide6.QtSvg import QSvgRenderer
 
 _ICON_DIR = Path(__file__).resolve().parent / "assets" / "icons"
 _BRAND_DIR = Path(__file__).resolve().parent / "assets" / "branding"
+
+
+def has_icon(name: str) -> bool:
+    """Return whether the named local SVG asset is available."""
+    return (_ICON_DIR / f"{name}.svg").is_file()
 
 
 def _read_svg(name: str) -> str:
