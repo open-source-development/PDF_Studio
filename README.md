@@ -387,19 +387,19 @@ bridge-protocol coverage.
 
 ## Documentation
 
-- `docs/ARCHITECTURE.md` — implementation structure, state, threading, safety,
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — implementation structure, state, threading, safety,
   storage, testing, and extension points.
-- `docs/ROADMAP.md` — current capability matrix, release phases, near-term
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) — current capability matrix, release phases, near-term
   backlog, and definition of done.
-- `docs/BRIDGE.md` — the JSON-RPC bridge protocol for an external desktop
+- [`docs/BRIDGE.md`](docs/BRIDGE.md) — the JSON-RPC bridge protocol for an external desktop
   shell: wire rules, document identity, and the full method catalogue.
-- `docs/PACKAGING.md` — how to build every installer, and what each one
+- [`docs/PACKAGING.md`](docs/PACKAGING.md) — how to build every installer, and what each one
   contains.
-- `docs/TESSERACT.md` — how the bundled Tesseract runtime is built.
-- `docs/LICENSING.md` — the AGPL-3.0 policy, what a redistributor owes, and
+- [`docs/TESSERACT.md`](docs/TESSERACT.md) — how the bundled Tesseract runtime is built.
+- [`docs/LICENSING.md`](docs/LICENSING.md) — the AGPL-3.0 policy, what a redistributor owes, and
   the third-party obligations.
-- `docs/LICENSE_NOTES.md` — engineering notes on the dependency licences.
-- `docs/TERMS.md`, `docs/PRIVACY.md` — the terms of use and the privacy
+- [`docs/LICENSE_NOTES.md`](docs/LICENSE_NOTES.md) — engineering notes on the dependency licences.
+- [`docs/TERMS.md`](docs/TERMS.md), [`docs/PRIVACY.md`](docs/PRIVACY.md) — the terms of use and the privacy
   notice.
 
 ## Licence
