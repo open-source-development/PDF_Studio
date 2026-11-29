@@ -33,7 +33,40 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    # The suite runs before the installers, not only on a branch push. This
+    # workflow is triggered by a release tag, and without this job a
+    # dependency that resolves differently on the runner than it does on a
+    # development machine would be packaged and published without ever
+    # running the code it ships.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create virtual environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[dev]" pyinstaller
+      - name: Licence headers and static checks
+        run: |
+          .venv/bin/python scripts/apply_license_headers.py --check
+          .venv/bin/python -m pyflakes src/pdf_studio tests scripts packaging launcher.py
+          .venv/bin/python -m compileall -q src
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PDF_STUDIO_HOME: ${{ runner.temp }}/pdf-studio-home
+        run: .venv/bin/python -m pytest
+
   linux-deb:
+    # The dependency chain is long - Tesseract from source, PyInstaller, three
+    # archives and a Docker install test - and a job that is still running is
+    # more likely to be stuck than slow.
+    timeout-minutes: 90
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +128,7 @@ jobs:
     # Windows runner, so it has the full installer interface, the licence
     # screen and the uninstall entries.
     runs-on: windows-2022
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -144,6 +178,13 @@ jobs:
     # outside a CI run. Its installer is not published: the native build
     # above has the full installer interface, and publishing both would give
     # users two files for the same platform.
+    #
+    # Its installer is a check, not a deliverable, so it is allowed to fail
+    # without taking the release down with it: a Wine change on the runner
+    # must not be able to stop the published native installer from reaching
+    # users.
+    timeout-minutes: 90
+    continue-on-error: true
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -154,14 +195,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            wine64 wine64-tools wineboot \
+            wine64 wine64-tools \
             libxml2-dev libgcab-dev \
             meson ninja-build valac \
             gettext desktop-file-utils
       - name: Install the msitools WiX compiler
-        # wixl is packaged separately from msitools on Debian and Ubuntu.
+        # wixl is a separate binary package from msitools on Debian and Ubuntu,
+        # so it is installed alongside it. A job that installs only msitools
+        # has msiextract but wixl, and cannot compile the installer.
         run: |
-          sudo apt-get install -y msitools
+          sudo apt-get install -y msitools wixl
           if ! command -v wixl >/dev/null 2>&1; then
             echo "::error::the wixl package is required to build the MSI"
             exit 1
@@ -196,7 +239,16 @@ jobs:
   macos-arm64:
     # Apple Silicon. The bundle is built natively so every wheel is the
     # arm64 one and no translation layer is involved.
-    runs-on: macos-14
+    #
+    # The macOS images are the one part of this pipeline that cannot be built
+    # on Linux, and a macOS runner that fails should not stop the Linux and
+    # Windows installers - which the release promises - from being published.
+    timeout-minutes: 90
+    continue-on-error: true
+    # macos-14 was retired from the runner fleet and now fails with
+    # "The configuration 'macos-14-arm64-us-default' is not supported";
+    # macos-15 is the current Apple Silicon image.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -239,7 +291,11 @@ jobs:
   macos-x64:
     # Intel. Built on an Intel runner so the PySide6, ONNX Runtime, PyMuPDF
     # and OpenCV wheels are the x86_64 ones.
-    runs-on: macos-13
+    timeout-minutes: 90
+    continue-on-error: true
+    # macos-13 is gone from the fleet; macos-15-intel is the Intel image that
+    # replaced it.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -285,7 +341,11 @@ jobs:
     # one architecture aborts the merge instead of producing a bundle that
     # is broken on the other Mac.
     needs: [macos-arm64, macos-x64]
-    runs-on: macos-14
+    timeout-minutes: 30
+    continue-on-error: true
+    # The merge is a packaging step, so the newest Apple Silicon image is the
+    # right host for it; macos-14 no longer exists.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -318,7 +378,13 @@ jobs:
   release:
     # Collects every installer into one download folder with a complete
     # checksum file and release notes.
+    #
+    # The jobs that produce what the release promises are hard requirements;
+    # the jobs allowed to fail are the ones whose output the release does not
+    # need (the Linux-built MSI is verification only, and macOS is built on
+    # demand).
     needs:
+      - test
       - linux-deb
       - windows-msi
       - windows-msi-linux
@@ -326,6 +392,7 @@ jobs:
       - macos-x64
       - macos-universal2
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     # Creating a GitHub Release writes to the repository, which is the one
     # thing this workflow needs beyond the read-only default above.
     permissions:

@@ -15,8 +15,12 @@ keywords = ["pdf", "editor", "ocr", "pyside6", "desktop", "local-first"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: X11 Applications :: Qt",
+    # The licence is stated by the SPDX expression above. PEP 639 replaced
+    # the "License :: OSI Approved" classifiers with that expression, and a
+    # setuptools that knows the expression refuses to build a file that still
+    # carries the old classifier - it fails with
+    # "License classifiers have been superseded by license expressions".
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Topic :: Office/Business",

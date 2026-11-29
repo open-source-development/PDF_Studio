@@ -30,7 +30,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-14]
+        # macos-14 was retired from the runner fleet and fails with
+        # "The configuration 'macos-14-arm64-us-default' is not supported";
+        # macos-15 is the current Apple Silicon image.
+        os: [ubuntu-24.04, windows-2022, macos-15]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
