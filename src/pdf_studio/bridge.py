@@ -121,20 +121,17 @@ class Bridge:
         return [int(p) for p in raw]
 
     # ------------------------------------------------------------- lifecycle
-    def op_open(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        path = params.get("path")
-        if not path:
-            raise BridgeError("A path is required.")
-        password = params.get("password") or None
-        try:
-            doc = PdfEngineDocument(path=str(path), password=password)
-        except PdfError as exc:
-            # Password and corruption problems are meaningful to the UI, so
-            # they travel as a normal error reply with a stable code.
-            code = getattr(exc, "code", None) or type(exc).__name__
-            raise BridgeError(f"{code}: {exc}") from exc
-        doc_id = self._next_id()
-        self._documents[doc_id] = doc
+    def _describe(
+        self, doc: PdfEngineDocument, doc_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """The full description of an already-open document.
+
+        This is the reply body of both ``open`` and ``describe``.  A client that
+        wants to see the effect of a change used to have to call ``open`` again
+        from disk, and every ``open`` builds a *new* engine document, which threw
+        away the annotations, rotations and page reorderings the user had just
+        made.  Re-describing the live document is what keeps them.
+        """
         security = doc.security_info()
         # Build pages array with annotations and form fields for each page
         all_fields = doc.form_fields()
@@ -153,7 +150,7 @@ class Bridge:
         return {
             "docId": doc_id,
             "path": doc.path,
-            "fileName": Path(str(path)).name,
+            "fileName": Path(str(doc.path)).name,
             "pageCount": doc.page_count,
             "pageSizes": _jsonable(doc.page_sizes),
             "fileSize": doc.file_size(),
@@ -165,6 +162,33 @@ class Bridge:
             "metadata": _jsonable(self._metadata_of(doc)),
             "pages": _jsonable(pages),
         }
+
+    def op_open(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        path = params.get("path")
+        if not path:
+            raise BridgeError("A path is required.")
+        password = params.get("password") or None
+        try:
+            doc = PdfEngineDocument(path=str(path), password=password)
+        except PdfError as exc:
+            # Password and corruption problems are meaningful to the UI, so
+            # they travel as a normal error reply with a stable code.
+            code = getattr(exc, "code", None) or type(exc).__name__
+            raise BridgeError(f"{code}: {exc}") from exc
+        doc_id = self._next_id()
+        self._documents[doc_id] = doc
+        return self._describe(doc, doc_id)
+
+    def op_describe(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Re-describe an open document without discarding its state.
+
+        The reply is identical to ``open`` except that no new engine document is
+        built, so every in-memory change made since the document was opened is
+        reflected and kept.
+        """
+        doc = self._document(params)
+        doc_id = str(params.get("docId"))
+        return self._describe(doc, doc_id)
 
     def op_close(self, params: Dict[str, Any]) -> Dict[str, Any]:
         doc = self._document(params)
@@ -464,6 +488,7 @@ _METHODS: Dict[str, Callable[[Bridge, Dict[str, Any]], Any]] = {
     "capabilities": Bridge.op_capabilities,
     "create": Bridge.op_create,
     "open": Bridge.op_open,
+    "describe": Bridge.op_describe,
     "close": Bridge.op_close,
     "renderPage": Bridge.op_render_page,
     "pageText": Bridge.op_page_text,

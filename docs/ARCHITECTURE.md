@@ -65,6 +65,7 @@ PyMuPDF objects into the plain dataclasses in `core/types.py`.
 | `src/pdf_studio/core/types.py` | Frozen domain records shared by UI, services, and engine: text, search, annotations, forms, metadata, attachments, links, dimensions. |
 | `src/pdf_studio/core/errors.py` | Normalised password, corruption, and operation errors. |
 | `src/pdf_studio/core/paths.py` | Application-data, cache, and log locations, with `PDF_STUDIO_HOME` override for tests and portable runs. |
+| `src/pdf_studio/bridge.py` | Line-delimited JSON-RPC sidecar that exposes the engine adapter to an external desktop shell; no PDF logic of its own. See `docs/BRIDGE.md`. |
 | `src/pdf_studio/engines/pymupdf_engine.py` | The only PDF-library import: open/authenticate, render, text and selection geometry, annotations, forms, attachments, page operations, redaction, metadata, save, OCR text layers, conversion helpers. |
 | `src/pdf_studio/services/render.py` | Per-workspace render thread and stale-request handling. |
 | `src/pdf_studio/services/search.py` | Cancellable, incremental background search. |

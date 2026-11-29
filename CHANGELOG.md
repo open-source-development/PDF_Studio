@@ -7,7 +7,21 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **Bridge `describe` method.** A client can re-read the description of a
+  document it already holds open — page count, sizes, encryption, permissions,
+  metadata, annotations and form fields — without opening the file again. The
+  reply is the body of `open` with the existing `docId`, so in-memory
+  annotations, rotations, page reorderings and filled-in form values survive a
+  refresh instead of being silently dropped by a re-open. The protocol, the
+  wire rules, and the full method catalogue are documented in
+  `docs/BRIDGE.md`.
+- **Bridge test suite.** `tests/test_bridge.py` drives the bridge the way a
+  client does — one mutation at a time, plus the line-delimited loop — covering
+  the document description, live re-description, document identity, password
+  and unknown-method failures, notifications, and the shutdown guarantee that
+  no file handle survives the client.
 
 ## [0.1.0] — 2026-11-29
 

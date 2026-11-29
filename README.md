@@ -375,8 +375,9 @@ Tests redirect all application state with `PDF_STUDIO_HOME` and run Qt offscreen
 The suite includes recovery-store, encrypted-recovery, external-change, and
 recovery-dialog contracts.
 Some tests are skipped when the relevant external engine is not installed. The
-suite currently has 191 tests, including Office/HTML export, direct text-edit,
-tab-close, home-layout, text-replacement, OCR and legal-contract coverage.
+suite currently has 217 tests, including Office/HTML export, direct text-edit,
+tab-close, home-layout, text-replacement, OCR, legal-contract, and
+bridge-protocol coverage.
 
 ## Documentation
 
@@ -384,6 +385,8 @@ tab-close, home-layout, text-replacement, OCR and legal-contract coverage.
   storage, testing, and extension points.
 - `docs/ROADMAP.md` — current capability matrix, release phases, near-term
   backlog, and definition of done.
+- `docs/BRIDGE.md` — the JSON-RPC bridge protocol for an external desktop
+  shell: wire rules, document identity, and the full method catalogue.
 - `docs/PACKAGING.md` — how to build every installer, and what each one
   contains.
 - `docs/TESSERACT.md` — how the bundled Tesseract runtime is built.
