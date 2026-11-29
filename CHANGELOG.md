@@ -95,5 +95,5 @@ is not reflow editing, signatures are visual only, no PDF/A or PDF/UA
 conformance is claimed, OCR accuracy depends on scan quality, and the Windows
 installer is unsigned.
 
-[Unreleased]: https://github.com/OWNER/PDF-Studio/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/PDF-Studio/releases/tag/v0.1.0
+[Unreleased]: https://github.com/open-source-development/PDF_Studio/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/open-source-development/PDF_Studio/releases/tag/v0.1.0

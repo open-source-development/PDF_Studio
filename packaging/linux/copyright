@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: PDF Studio
-Source: https://github.com/OWNER/PDF-Studio
+Source: https://github.com/open-source-development/PDF_Studio
 Comment: The Corresponding Source of every binary published from this source
  tree is the source code of the release tag the binary was built from. The
  source is published free of charge at the tag named in the release note.

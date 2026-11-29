@@ -18,8 +18,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Question or discussion
-    url: https://github.com/OWNER/PDF-Studio/discussions
+    url: https://github.com/open-source-development/PDF_Studio/discussions
     about: Ask how to use PDF Studio, or talk about the project.
   - name: Security problem
-    url: https://github.com/OWNER/PDF-Studio/blob/main/SECURITY.md
+    url: https://github.com/open-source-development/PDF_Studio/blob/main/SECURITY.md
     about: Report a vulnerability privately, not in a public issue.
