@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 
 import pytest
 
@@ -376,3 +377,29 @@ def test_serve_closes_every_document_before_exiting(monkeypatch, sample_copy):
     for document in documents:
         with pytest.raises(ValueError, match="closed"):
             document.page_count
+
+
+# ------------------------------------------------------------- the entry point
+def test_the_application_can_serve_the_bridge_instead_of_the_gui(capsys, monkeypatch):
+    """The shipped binary exposes the protocol through ``--bridge``.
+
+    docs/BRIDGE.md promises a client it can spawn the published application and
+    speak the protocol, so the flag has to reach the loop before any window, Qt
+    application object, or settings file is involved.
+    """
+    from pdf_studio.main import _parse_args, main
+
+    assert _parse_args(["--bridge"]).bridge is True
+    assert _parse_args([]).bridge is False
+    assert _parse_args(["a.pdf"]).bridge is False
+
+    requests = _lines({"id": 1, "method": "ping", "params": {}})
+    monkeypatch.setattr(sys, "stdin", requests)
+
+    assert main(["--bridge"]) == 0
+
+    replies = _replies(io.StringIO(capsys.readouterr().out))
+    assert len(replies) == 1
+    assert replies[0]["id"] == 1
+    assert replies[0]["ok"] is True
+    assert replies[0]["result"]["pong"] is True

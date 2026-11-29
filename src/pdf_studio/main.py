@@ -119,6 +119,14 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Start with a specific appearance for this run.",
     )
     parser.add_argument(
+        "--bridge",
+        action="store_true",
+        help=(
+            "Serve the JSON-RPC bridge on stdin/stdout instead of starting the "
+            "GUI. See docs/BRIDGE.md."
+        ),
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"{APP_NAME} {__version__}",
@@ -129,6 +137,14 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     _configure_logging()
     args = _parse_args(list(sys.argv[1:] if argv is None else argv))
+
+    if args.bridge:
+        # The sidecar shares the frozen bundle with the GUI, so a released
+        # binary can serve the protocol documented in docs/BRIDGE.md without a
+        # separate Python installation and without a second executable.
+        from pdf_studio.bridge import serve
+
+        return serve()
 
     QApplication.setApplicationName(APP_NAME)
     QApplication.setApplicationDisplayName(APP_NAME)

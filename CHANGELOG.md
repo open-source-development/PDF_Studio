@@ -22,6 +22,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the document description, live re-description, document identity, password
   and unknown-method failures, notifications, and the shutdown guarantee that
   no file handle survives the client.
+- **The released binaries serve the bridge.** `pdfstudio --bridge` runs the
+  sidecar on stdin/stdout without starting the GUI, and the module is now part
+  of every frozen bundle, so a client can spawn the binary it already ships
+  instead of depending on a source checkout.
 
 ## [0.1.0] — 2026-11-29
 

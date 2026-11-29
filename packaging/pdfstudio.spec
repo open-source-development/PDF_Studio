@@ -60,6 +60,11 @@ hiddenimports = [
     "PySide6.QtNetwork",
     "pymupdf",
     "fitz",
+    # The JSON-RPC sidecar is not reachable from the application's import graph
+    # (nothing in the UI imports it), so PyInstaller would otherwise drop it and
+    # a released binary could not serve the protocol documented in
+    # docs/BRIDGE.md through `--bridge`.
+    "pdf_studio.bridge",
 ]
 
 # OCR models, ONNX Runtime DLLs, and Office-export data live outside normal

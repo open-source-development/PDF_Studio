@@ -6,13 +6,28 @@ any PDF logic. The bridge is deliberately thin: every method is a direct call
 into the `PdfEngineDocument` adapter, and every reply is the plain dataclasses
 from `core/types.py` rendered as JSON.
 
-Run it as a sidecar:
+## Running it
+
+From a source checkout, as a module:
 
 ```sh
 python -m pdf_studio.bridge
 ```
 
-or import and drive it directly:
+From an installed or released PDF Studio, as a flag on the application itself —
+the sidecar is part of the same bundle, so a client can spawn the binary it
+already ships:
+
+```sh
+pdfstudio --bridge          # Linux / macOS binary
+pdfstudio.exe --bridge      # Windows
+```
+
+Both speak exactly the same protocol. The flag is handled before any window,
+Qt application object, or settings file is involved, so a client can also drive
+the bridge on a machine with no display.
+
+Or import and drive it directly, which is how the tests exercise it:
 
 ```python
 from pdf_studio.bridge import Bridge
