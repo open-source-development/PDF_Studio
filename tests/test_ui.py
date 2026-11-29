@@ -234,6 +234,63 @@ def test_home_layout_adapts_to_every_screen_size(qtbot):
         assert home._columns in (2, 3, 4)
 
 
+def test_home_tool_grid_keeps_its_rows_while_the_window_resizes(qtbot):
+    """Resizing must never collapse the 16-tool grid onto overlapping rows.
+
+    The grid is restructured whenever the column count changes, which happens
+    from inside the scroll area's own resize event.  That used to leave the
+    layouts above it solved against the grid's previous height, so every tile
+    was stacked on a single row and the quick tools were unusable until the
+    window was closed and reopened.
+    """
+    home = HomeView()
+    qtbot.addWidget(home)
+    home.show()
+
+    # Both directions, and the widths where the column count flips between
+    # 4, 3 and 2 columns.
+    for width, height in (
+        (1920, 1080),
+        (1440, 900),
+        (1280, 800),
+        (1024, 700),
+        (940, 760),
+        (900, 700),
+        (880, 680),
+        (700, 560),
+        (1500, 820),
+        (1920, 1080),
+        (1024, 700),
+        (1366, 768),
+        (560, 480),
+    ):
+        home.resize(width, height)
+        qtbot.wait(5)
+        home._refresh_layout()
+        qtbot.wait(5)
+
+        tiles = home.findChildren(ToolTile)
+        assert len(tiles) == 16
+        rows: dict[int, int] = {}
+        for tile in tiles:
+            rows[tile.y()] = rows.get(tile.y(), 0) + 1
+        ys = sorted(rows)
+        expected_rows = -(-len(tiles) // home._columns)
+        # One distinct y per row, and each row holds a full column set.
+        assert len(ys) == expected_rows, (width, height, ys)
+        assert all(
+            count == home._columns for y, count in rows.items()
+        ) or rows[ys[-1]] == len(tiles) % home._columns
+        # Rows sit exactly one tile plus the vertical spacing apart, which is
+        # what a healthy grid looks like: no squeeze, no overlap.
+        tile_height = tiles[0].height()
+        spacing = home._grid_layout.verticalSpacing()
+        for index in range(len(ys) - 1):
+            assert ys[index + 1] - ys[index] >= tile_height, (width, height, ys)
+        needed = expected_rows * tile_height + (expected_rows - 1) * spacing
+        assert home._grid.height() >= needed - 1, (width, height, home._grid.height())
+
+
 # --------------------------------------------------------------------- dialogs
 def _comparison_result() -> ComparisonResult:
     return ComparisonResult(

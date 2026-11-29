@@ -174,6 +174,7 @@ class HomeView(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._recent: list[RecentFile] = []
         self._compact: bool | None = None
+        self._tile_height = self.TILE_HEIGHT
         self._laid_out = False
 
         page = QWidget(self)
@@ -339,12 +340,14 @@ class HomeView(QScrollArea):
             self._grid_layout.setHorizontalSpacing(10)
             self._tip.show()
         height = self.COMPACT_TILE_HEIGHT if compact else self.TILE_HEIGHT
+        self._tile_height = height
         for tile in self._tiles:
             tile.setFixedHeight(height)
         self._hero_title.setProperty("compact", compact)
         self._hero_title.style().unpolish(self._hero_title)
         self._hero_title.style().polish(self._hero_title)
         self._resize_recent_box()
+        self._pin_grid_height()
 
     def scroll_to_top(self) -> None:
         self.verticalScrollBar().setValue(0)
@@ -378,6 +381,7 @@ class HomeView(QScrollArea):
             layout.addStretch(1)
             self._recent_layout.addWidget(empty)
             self._recent_scroll.setFixedHeight(self.tile_count_height(0))
+            self._invalidate_ancestors()
             return
 
         # One row per file, newest first. Opening another file inserts it at
@@ -397,26 +401,70 @@ class HomeView(QScrollArea):
 
         # Grow with the list, then cap and scroll so the tools never disappear.
         self._recent_scroll.setFixedHeight(self.tile_count_height(len(files)))
+        self._invalidate_ancestors()
 
     def _resize_recent_box(self) -> None:
         self._recent_scroll.setFixedHeight(self.tile_count_height(len(self._recent)))
+        self._invalidate_ancestors()
+
+    def _grid_content_height(self) -> int:
+        """Height the tool grid needs for its current number of rows."""
+        if self._columns <= 0 or not self._tiles:
+            return 0
+        rows = -(-len(self._tiles) // self._columns)
+        spacing = self._grid_layout.verticalSpacing()
+        return rows * self._tile_height + (rows - 1) * spacing
+
+    def _invalidate_ancestors(self) -> None:
+        """Ask the layouts above a resized widget to be solved again.
+
+        The home page is the widget of a scroll area, so the height of the
+        page, and with it the grid, is decided by the layouts above it.  A
+        widget whose size hint changes has to travel that whole chain before
+        the next pass, otherwise the outer layouts reuse the height they
+        solved for before the change.
+        """
+        if not hasattr(self, "_lower"):
+            return
+        for widget in (self._lower, self._lower.parentWidget(), self.widget()):
+            if widget is not None:
+                widget.updateGeometry()
+
+    def _pin_grid_height(self) -> None:
+        """Hold the tool grid at the height its rows need.
+
+        The column count and the tile height both change while the window is
+        being resized, and Qt solves the layouts above the grid from inside
+        that very resize.  Restructuring a layout at that moment leaves it
+        solved against the grid's previous height, which squeezes every tile
+        onto a single row and stacks them on top of each other.  Publishing a
+        minimum height for the grid makes that impossible: a layout never
+        hands out less than the minimum, and the re-solve happens at the
+        right size.
+        """
+        if not hasattr(self, "_lower"):
+            return
+        self._grid.setMinimumHeight(self._grid_content_height())
+        self._invalidate_ancestors()
 
     def _reflow_tiles(self, columns: int) -> None:
         columns = max(1, min(columns, self.WIDE_COLUMNS))
         if columns == self._columns:
             return
         self._columns = columns
+        # Detach the tiles without reparenting them.  Re-adding a widget that
+        # was pulled out of a layout Qt is currently resolving is what used to
+        # leave the grid collapsed, so the tiles simply stay children of the
+        # grid and are placed at their new cell instead.
         while self._grid_layout.count():
-            item = self._grid_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
+            self._grid_layout.takeAt(0)
         for index, tile in enumerate(self._tiles):
             self._grid_layout.addWidget(tile, index // columns, index % columns)
         for column in range(self.WIDE_COLUMNS):
             self._grid_layout.setColumnStretch(column, 1 if column < columns else 0)
         for tile in self._tiles:
             tile.show()
+        self._pin_grid_height()
 
     def _columns_for_width(self, width: int) -> int:
         if width >= 900:
@@ -450,6 +498,7 @@ class HomeView(QScrollArea):
             self._lower_layout.addWidget(self._tools_header, 2, 0, 1, 2)
             self._lower_layout.addWidget(self._grid, 3, 0, 1, 2)
             self._lower_layout.setColumnStretch(0, 1)
+        self._invalidate_ancestors()
 
     def _refresh_layout(self) -> None:
         width = self.viewport().width()
