@@ -7,25 +7,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-
-- **Bridge `describe` method.** A client can re-read the description of a
-  document it already holds open — page count, sizes, encryption, permissions,
-  metadata, annotations and form fields — without opening the file again. The
-  reply is the body of `open` with the existing `docId`, so in-memory
-  annotations, rotations, page reorderings and filled-in form values survive a
-  refresh instead of being silently dropped by a re-open. The protocol, the
-  wire rules, and the full method catalogue are documented in
-  `docs/BRIDGE.md`.
-- **Bridge test suite.** `tests/test_bridge.py` drives the bridge the way a
-  client does — one mutation at a time, plus the line-delimited loop — covering
-  the document description, live re-description, document identity, password
-  and unknown-method failures, notifications, and the shutdown guarantee that
-  no file handle survives the client.
-- **The released binaries serve the bridge.** `pdfstudio --bridge` runs the
-  sidecar on stdin/stdout without starting the GUI, and the module is now part
-  of every frozen bundle, so a client can spawn the binary it already ships
-  instead of depending on a source checkout.
+Nothing yet.
 
 ## [0.1.0] — 2026-11-29
 
@@ -75,6 +57,15 @@ packaged from this repository.
 - **CI.** Per-platform build workflows for Linux, Windows and macOS, including
   the three macOS architectures and a release job that publishes the
   installers, `SHA256SUMS` and `RELEASE.txt`.
+- **JSON-RPC bridge.** A line-delimited JSON-RPC sidecar that exposes the
+  engine to an external desktop shell: open, describe, annotate, rotate,
+  reorder, fill forms and save. `describe` re-reads a document the client
+  already holds open, so in-memory annotations, rotations, page reorderings
+  and filled-in form values survive a refresh instead of being silently
+  dropped by a re-open. Every shipped binary serves it through
+  `pdfstudio --bridge`, without a separate Python installation and without
+  starting the GUI. The wire rules, document identity and the full method
+  catalogue are documented in `docs/BRIDGE.md`.
 
 ### Licensing
 

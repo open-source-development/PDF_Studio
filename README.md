@@ -170,6 +170,12 @@ few minutes. Later runs need neither.
   documents stay encrypted in recovery and ask for their password again.
 - **Stay safe on disk:** external-change detection for every open file, with an
   explicit overwrite/reload choice before Save can replace a newer version.
+- **Drive it from another program:** a line-delimited JSON-RPC bridge exposes the
+  engine to an external desktop shell — open a document, annotate, rotate,
+  reorder, fill forms, save, and re-read a description without re-opening the
+  file. Any shipped binary serves it on stdin/stdout with `pdfstudio --bridge`,
+  so a client can drive the engine through the binary it already has installed.
+  The protocol is documented in `docs/BRIDGE.md`.
 
 ## Run it
 
@@ -375,7 +381,7 @@ Tests redirect all application state with `PDF_STUDIO_HOME` and run Qt offscreen
 The suite includes recovery-store, encrypted-recovery, external-change, and
 recovery-dialog contracts.
 Some tests are skipped when the relevant external engine is not installed. The
-suite currently has 217 tests, including Office/HTML export, direct text-edit,
+suite currently has 218 tests, including Office/HTML export, direct text-edit,
 tab-close, home-layout, text-replacement, OCR, legal-contract, and
 bridge-protocol coverage.
 
