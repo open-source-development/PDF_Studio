@@ -23,6 +23,15 @@ on:
     tags:
       - "v*"
 
+# GitHub hands a workflow the smallest token the repository settings allow,
+# and on a repository with the restricted default that is read-only, which
+# would stop the release job from creating the GitHub Release it exists to
+# publish. The build jobs never write to the repository itself - they only
+# build, upload build artifacts and run checks - so the default is read and
+# only the release job asks for write access.
+permissions:
+  contents: read
+
 jobs:
   linux-deb:
     runs-on: ubuntu-24.04
@@ -317,6 +326,10 @@ jobs:
       - macos-x64
       - macos-universal2
     runs-on: ubuntu-24.04
+    # Creating a GitHub Release writes to the repository, which is the one
+    # thing this workflow needs beyond the read-only default above.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
