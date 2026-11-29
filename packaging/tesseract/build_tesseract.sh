@@ -250,7 +250,9 @@ install_dependencies() {
             pkg-config zlib1g-dev
     elif have brew; then
         log "Installing macOS build dependencies with Homebrew"
-        brew install autoconf automake cmake icu4c libarchive \
+        # Leptonica is installed here as well as in the private prefix used by
+        # the static build: the dynamic build links against it directly.
+        brew install autoconf automake cmake icu4c leptonica libarchive \
             libjpeg-turbo libpng libtool libtiff pkg-config zlib
     else
         fail "supported package manager not found (expected apt-get or brew)"
@@ -648,10 +650,23 @@ build_tesseract_system() {
         local install_rpath='$ORIGIN'
     fi
 
+    # Homebrew keeps its pkg-config files and the Leptonica package config
+    # outside the paths CMake searches by default, so a build on macOS points
+    # at the prefix explicitly. Without this the build cannot find the
+    # Leptonica that was just installed by Homebrew.
+    local prefix_args=()
+    if [[ "$(uname -s)" == "Darwin" ]] && have brew; then
+        local brew_prefix
+        brew_prefix="$(brew --prefix)"
+        prefix_args=(-DCMAKE_PREFIX_PATH="$brew_prefix")
+        export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/opt/leptonica/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    fi
+
     cmake \
         -S "$SOURCE_DIR" \
         -B "$BUILD_ROOT/cmake" \
-        "${generator_args[@]}" \
+        ${generator_args[@]+"${generator_args[@]}"} \
+        ${prefix_args[@]+"${prefix_args[@]}"} \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$INSTALL_ROOT" \
         -DCMAKE_INSTALL_RPATH="$install_rpath" \

@@ -33,8 +33,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-PYTHON="$ROOT/.venv/bin/python"
-PYINSTALLER="$ROOT/.venv/bin/pyinstaller"
+# The interpreter and PyInstaller come from the virtual environment by
+# default, and can be pointed at environment-specific ones (a different
+# venv path, or a system Python) so the same script builds everywhere.
+PYTHON="${PDFSTUDIO_PYTHON:-$ROOT/.venv/bin/python}"
+PYINSTALLER="${PDFSTUDIO_PYINSTALLER:-$ROOT/.venv/bin/pyinstaller}"
 VERSION="$("$PYTHON" -c 'from pdf_studio import __version__; print(__version__)')"
 ARCH="$(dpkg --print-architecture)"
 PKGROOT="$ROOT/build/deb/pdfstudio"

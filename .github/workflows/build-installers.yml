@@ -75,12 +75,23 @@ jobs:
           python-version: "3.12"
       - name: Install build dependencies
         run: |
+          # The build tools, and then the runtime libraries that the frozen
+          # bundle itself needs. The bundling step copies the operating
+          # system's own graphics and image libraries into the bundle, and it
+          # can only copy what is installed: when libtiff, libwebp, libxcb or
+          # the Wayland client libraries are not there, the library
+          # resolution cannot produce a self-contained bundle. They are
+          # installed here rather than fetched from the archive one package
+          # at a time, which is far slower and can silently drift.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             autoconf automake build-essential ca-certificates cmake \
             curl fakeroot dpkg-dev libarchive-dev libicu-dev \
             libjpeg-dev libjpeg-turbo8-dev libpng-dev libtool \
-            ninja-build patchelf pkg-config zlib1g-dev
+            ninja-build patchelf pkg-config zlib1g-dev \
+            libdeflate0 libdrm2 libegl1 libgl1 libglvnd0 libglx0 \
+            libjbig0 libwayland-client0 libwayland-cursor0 \
+            libwayland-egl1 libwebp7 libxcb1
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -102,15 +113,22 @@ jobs:
             --static
       - name: Build Debian package
         run: |
-          chmod +x packaging/linux/build_deb.sh packaging/build_assets.py
-          ./packaging/linux/build_deb.sh
+          chmod +x packaging/linux/build_deb.sh packaging/build_assets.py \
+            packaging/ci/with_diagnostics.py
+          # The output is captured and published as an error annotation when
+          # the build fails, so the reason for the failure is visible in the
+          # check results instead of only in the run log, which needs an
+          # account with access to the repository.
+          python packaging/ci/with_diagnostics.py "Building the Debian package" \
+            ./packaging/linux/build_deb.sh
       - name: Check that the package installs without extra packages
         run: |
-          chmod +x packaging/linux/test_minimal_container.sh
-          # The name of the package carries the version, so it is taken from
-          # the file that was just built instead of being written twice.
+          chmod +x packaging/linux/test_minimal_container.sh \
+            packaging/ci/with_diagnostics.py
           package="$(ls dist/pdfstudio_*_amd64.deb | head -1)"
-          ./packaging/linux/test_minimal_container.sh "$package"
+          python packaging/ci/with_diagnostics.py \
+            "Installing the package in a minimal container" \
+            ./packaging/linux/test_minimal_container.sh "$package"
       - uses: actions/upload-artifact@v4
         with:
           name: pdfstudio-linux-deb
@@ -152,13 +170,49 @@ jobs:
             --output packaging/tesseract/stage-win `
             --cache "$env:RUNNER_TEMP/msys2-cache"
       - name: Install WiX Toolset
-        run: choco install wixtoolset --version=3.14.1 -y --no-progress
+        shell: powershell
+        run: |
+          # The toolset is taken from its own release archive instead of from a
+          # package manager. The archive is a plain zip of the same binaries,
+          # the checksum below is verified before anything is unpacked, and no
+          # installer runs on the runner - so the step cannot be broken by a
+          # package that refuses to install, and the exact toolset that
+          # builds the installer is pinned by its digest.
+          $url = "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip"
+          $sha256 = "6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31"
+          $archive = "$env:RUNNER_TEMP\wix314-binaries.zip"
+          Write-Host "==> Downloading the WiX Toolset"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $sha256) {
+            Write-Error "The WiX archive has the checksum $actual, not the pinned $sha256."
+            exit 1
+          }
+          Write-Host "==> Unpacking the WiX Toolset"
+          Expand-Archive -Path $archive -DestinationPath C:\wix314 -Force
+          "C:\wix314" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Build MSI
         shell: powershell
         run: |
-          $wix = "C:\Program Files (x86)\WiX Toolset v3.14\bin"
+          $wix = "C:\wix314"
           if (Test-Path $wix) { $env:Path = "$wix;$env:Path" }
-          ./packaging/windows/build_msi.ps1
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            Write-Error "candle.exe is not on the PATH; the WiX Toolset is missing."
+            exit 1
+          }
+          # The same idea as on the other platforms: the build output is kept
+          # in a file and the end of it is published as an error annotation
+          # when the build fails.
+          $log = "$env:RUNNER_TEMP\msi-build.log"
+          powershell -NoProfile -ExecutionPolicy Bypass `
+            -File packaging/windows/build_msi.ps1 *>&1 |
+            Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $body = (Get-Content $log -Tail 60) -join "`n"
+            $body = $body.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Building the MSI failed (exit $LASTEXITCODE)::$body"
+            exit $LASTEXITCODE
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: pdfstudio-windows-msi
@@ -195,7 +249,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            wine64 wine64-tools \
+            wine wine64 wine64-tools \
             libxml2-dev libgcab-dev \
             meson ninja-build valac \
             gettext desktop-file-utils
@@ -262,17 +316,39 @@ jobs:
       - name: Build bundled Tesseract
         run: |
           chmod +x packaging/tesseract/fetch_tesseract_source.sh \
-            packaging/tesseract/build_tesseract.sh
+            packaging/tesseract/build_tesseract.sh \
+            packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          packaging/tesseract/build_tesseract.sh \
-            --source "$source" \
-            --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
-            --static
+          # The static build is the preferred one: the staged runtime then
+          # needs nothing but the operating system's own libraries and the
+          # installer stays small. It rebuilds libtiff and Leptonica from
+          # source, though, and that can fail on a runner image whose
+          # toolchain differs from what the script was written for. When it
+          # fails, the runtime is built against the Homebrew libraries
+          # instead and those libraries are bundled next to the executable,
+          # so the installer carries a working OCR runtime either way. The
+          # end of the failing build is published as an error annotation,
+          # which can be read without an account on the repository.
+          if ! python packaging/ci/with_diagnostics.py \
+              "Building the static Tesseract runtime" \
+              packaging/tesseract/build_tesseract.sh \
+              --source "$source" \
+              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
+              --static; then
+            echo "::warning::the static Tesseract build failed; building against the Homebrew libraries instead"
+            python packaging/ci/with_diagnostics.py \
+              "Building the Tesseract runtime against the Homebrew libraries" \
+              packaging/tesseract/build_tesseract.sh \
+              --source "$source" \
+              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"
+          fi
       - name: Build DMG and PKG
         run: |
-          chmod +x packaging/macos/build_macos.sh packaging/build_assets.py
-          ./packaging/macos/build_macos.sh --arch arm64 --skip-tesseract
+          chmod +x packaging/macos/build_macos.sh packaging/build_assets.py \
+            packaging/ci/with_diagnostics.py
+          python packaging/ci/with_diagnostics.py "Building the macOS DMG and PKG" \
+            ./packaging/macos/build_macos.sh --arch arm64 --skip-tesseract
       - name: Write checksums
         run: python packaging/write_checksums.py
       - uses: actions/upload-artifact@v4
@@ -309,17 +385,39 @@ jobs:
       - name: Build bundled Tesseract
         run: |
           chmod +x packaging/tesseract/fetch_tesseract_source.sh \
-            packaging/tesseract/build_tesseract.sh
+            packaging/tesseract/build_tesseract.sh \
+            packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          packaging/tesseract/build_tesseract.sh \
-            --source "$source" \
-            --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
-            --static
+          # The static build is the preferred one: the staged runtime then
+          # needs nothing but the operating system's own libraries and the
+          # installer stays small. It rebuilds libtiff and Leptonica from
+          # source, though, and that can fail on a runner image whose
+          # toolchain differs from what the script was written for. When it
+          # fails, the runtime is built against the Homebrew libraries
+          # instead and those libraries are bundled next to the executable,
+          # so the installer carries a working OCR runtime either way. The
+          # end of the failing build is published as an error annotation,
+          # which can be read without an account on the repository.
+          if ! python packaging/ci/with_diagnostics.py \
+              "Building the static Tesseract runtime" \
+              packaging/tesseract/build_tesseract.sh \
+              --source "$source" \
+              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
+              --static; then
+            echo "::warning::the static Tesseract build failed; building against the Homebrew libraries instead"
+            python packaging/ci/with_diagnostics.py \
+              "Building the Tesseract runtime against the Homebrew libraries" \
+              packaging/tesseract/build_tesseract.sh \
+              --source "$source" \
+              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"
+          fi
       - name: Build DMG and PKG
         run: |
-          chmod +x packaging/macos/build_macos.sh packaging/build_assets.py
-          ./packaging/macos/build_macos.sh --arch x86_64 --skip-tesseract
+          chmod +x packaging/macos/build_macos.sh packaging/build_assets.py \
+            packaging/ci/with_diagnostics.py
+          python packaging/ci/with_diagnostics.py "Building the macOS DMG and PKG" \
+            ./packaging/macos/build_macos.sh --arch x86_64 --skip-tesseract
       - name: Write checksums
         run: python packaging/write_checksums.py
       - uses: actions/upload-artifact@v4

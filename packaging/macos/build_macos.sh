@@ -564,7 +564,7 @@ build_arch_list() {
     local parts
     local result=()
     IFS=',' read -ra parts <<< "$list"
-    for arch in "${parts[@]}"; do
+    for arch in ${parts[@]+"${parts[@]}"}; do
         arch="${arch// /}"
         [[ -n "$arch" ]] || continue
         case "$arch" in
