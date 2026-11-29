@@ -362,6 +362,10 @@ sections 4 and 6 require the licence and the Corresponding Source offer to
 reach every recipient, and Apache-2.0, LGPL-3.0 and the BSD licences require
 their text to be distributed with the binary.
 
+The frozen application also carries the JSON-RPC sidecar: `pdfstudio.exe
+--bridge` serves the protocol documented in `docs/BRIDGE.md` without starting
+the GUI, so a client can drive the engine through the binary it installed.
+
 The build ends by running the self-containment check on the frozen
 application and by regenerating `dist/SHA256SUMS`. The build fails if the
 bundle is missing a runtime component, so a broken installer is never
