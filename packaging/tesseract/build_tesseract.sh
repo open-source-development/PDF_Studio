@@ -45,9 +45,11 @@ SKIP_DEPENDENCY_INSTALL="${TESSERACT_SKIP_DEPENDENCY_INSTALL:-0}"
 
 LEPTONICA_VERSION="1.83.1"
 TIFF_VERSION="4.7.0"
+LIBJPEG_VERSION="3.0.4"
 
 LEPTONICA_URL="https://github.com/DanBloomberg/leptonica/releases/download/${LEPTONICA_VERSION}/leptonica-${LEPTONICA_VERSION}.tar.gz"
 TIFF_URL="https://download.osgeo.org/libtiff/tiff-${TIFF_VERSION}.tar.gz"
+LIBJPEG_URL="https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_VERSION}/libjpeg-turbo-${LIBJPEG_VERSION}.tar.gz"
 TRAINEDDATA_URL="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata"
 
 USE_STATIC=0
@@ -474,26 +476,88 @@ stage_system_header() {
     return 1
 }
 
+# Check that the private prefix really contains a usable libjpeg: the archive
+# and every header that libtiff and Leptonica include by name. libtiff's
+# tif_jpeg.c includes "jerror.h", which is not part of the usual set of
+# public headers that a package manager installs, so a prefix that only has
+# the archive and jpeglib.h fails much later with a compiler error that does
+# not say where the header was looked for.
+verify_jpeg_prefix() {
+    [[ -f "$PREFIX/lib/libjpeg.a" ]] ||
+        fail "libjpeg.a is missing from $PREFIX/lib"
+    local header
+    for header in jpeglib.h jconfig.h jmorecfg.h jerror.h; do
+        [[ -f "$PREFIX/include/$header" ]] ||
+            fail "the JPEG include directory $PREFIX/include is missing $header"
+    done
+}
+
+# Build libjpeg-turbo into the private prefix.
+#
+# macOS has no system libjpeg, and the Homebrew build of it is not guaranteed
+# to be the build the rest of the prefix was compiled against. Building it
+# here keeps the archive and the headers together, which is what libtiff and
+# Leptonica need: both include the headers by name, so a prefix with the
+# archive but without the headers does not compile.
+build_libjpeg() {
+    log "Building libjpeg-turbo ${LIBJPEG_VERSION} (static)"
+    local tarball="$DOWNLOAD_DIR/libjpeg-turbo-${LIBJPEG_VERSION}.tar.gz"
+    local source_dir="$BUILD_ROOT/libjpeg-turbo-${LIBJPEG_VERSION}"
+
+    download "$LIBJPEG_URL" "$tarball"
+    rm -rf "$source_dir" "$BUILD_ROOT/jpeg-build"
+    tar xzf "$tarball" -C "$BUILD_ROOT"
+
+    local extra_args=()
+    if [[ "$(uname -m)" == "x86_64" ]]; then
+        # The 64-bit SIMD sources are assembled with nasm, which the macOS
+        # runners do not ship. The portable C code is used instead.
+        extra_args=(-DWITH_SIMD=OFF)
+    fi
+
+    cmake -S "$source_dir" -B "$BUILD_ROOT/jpeg-build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DENABLE_SHARED=OFF \
+        -DENABLE_STATIC=ON \
+        -DWITH_TURBOJPEG=OFF \
+        -DWITH_FUZZ=OFF \
+        ${extra_args[@]+"${extra_args[@]}"}
+    cmake --build "$BUILD_ROOT/jpeg-build" --parallel "$BUILD_JOBS"
+    cmake --install "$BUILD_ROOT/jpeg-build"
+
+    verify_jpeg_prefix
+    log "libjpeg-turbo ${LIBJPEG_VERSION} built"
+}
+
 build_libtiff() {
     log "Building libtiff ${TIFF_VERSION} (static, JPEG + zlib only)"
     local tarball="$DOWNLOAD_DIR/tiff-${TIFF_VERSION}.tar.gz"
     local source_dir="$BUILD_ROOT/tiff-${TIFF_VERSION}"
 
     download "$TIFF_URL" "$tarball"
-    rm -rf "$source_dir"
+    rm -rf "$source_dir" "$BUILD_ROOT/tiff-build"
     tar xzf "$tarball" -C "$BUILD_ROOT"
 
-    stage_static_archive jpeg || fail "libjpeg.a is required to build libtiff statically"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        # macOS has no system libjpeg, so the library is built from source
+        # into the same prefix as the rest of the static build.
+        build_libjpeg
+    else
+        stage_static_archive jpeg || fail "libjpeg.a is required to build libtiff statically"
+        # libtiff includes the internal libjpeg headers by name, so all of them
+        # have to be in the prefix: "jerror.h" is included by tif_jpeg.c. The
+        # development package puts them in /usr/include, which is searched by
+        # default, but they are staged here as well so that the compile uses
+        # the same copy of the library as the link does.
+        stage_system_header jpeglib.h || true
+        stage_system_header jconfig.h || true
+        stage_system_header jmorecfg.h || true
+        stage_system_header jerror.h || true
+        verify_jpeg_prefix
+    fi
     stage_static_archive z || fail "libz.a is required to build libtiff statically"
-    # libtiff includes the internal libjpeg headers by name, so all of them
-    # have to be in the prefix: "jerror.h" is included by tif_jpeg.c. On
-    # Linux the development package puts them in /usr/include, which is
-    # searched by default, but macOS has no system libjpeg at all, so the
-    # headers are only found when they are staged here.
-    stage_system_header jpeglib.h || true
-    stage_system_header jconfig.h || true
-    stage_system_header jmorecfg.h || true
-    stage_system_header jerror.h || true
     stage_system_header zlib.h || true
     stage_system_header zconf.h || true
 
@@ -523,6 +587,13 @@ build_libtiff() {
         -DZLIB_LIBRARY="$zlib_library" \
         -DJPEG_INCLUDE_DIR="$jpeg_include" \
         -DJPEG_LIBRARY="$jpeg_library"
+    # The include directory the compile will actually use is worth reporting:
+    # a header that is not found is otherwise reported by the compiler
+    # without saying where it was looked for.
+    if [[ -f "$BUILD_ROOT/tiff-build/CMakeCache.txt" ]]; then
+        log "libtiff was configured with:"
+        grep -E "^JPEG_(INCLUDE_DIR|LIBRARY):" "$BUILD_ROOT/tiff-build/CMakeCache.txt" || true
+    fi
     cmake --build "$BUILD_ROOT/tiff-build" --parallel "$BUILD_JOBS"
     cmake --install "$BUILD_ROOT/tiff-build"
 
@@ -783,11 +854,41 @@ if [[ "$USE_STATIC" != "1" ]]; then
         have install_name_tool || fail "install_name_tool is required to bundle macOS runtime libraries"
 
         log "Bundling non-system macOS runtime libraries"
+
+        # The private dependencies of a Homebrew library sit in the keg of the
+        # library itself, and the keg publishes where they are with an LC_RPATH
+        # entry. That is where dyld resolves an '@rpath' reference from, so the
+        # resolver below follows the same rule instead of searching the whole
+        # filesystem and hoping the first match is the right keg.
+        local search_dirs=""
+        local target dependency dependency_name source_path shipped_dir
+
+        # Print the LC_RPATH paths of a Mach-O image.
+        image_rpaths() {
+            otool -l "$1" | awk '
+                /[[:space:]]cmd LC_RPATH[[:space:]]/ { in_rpath = 1; next }
+                in_rpath && /[[:space:]]path[[:space:]]/ { print $2; in_rpath = 0 }
+            '
+        }
+
+        # The name a Mach-O header references and the same library without the
+        # version suffix. The name the staged file is installed under is decided
+        # by this script, so a library that only differs in its version number
+        # is usable.
+        name_candidates() {
+            local name="$1"
+            local stripped="${name%.*}"
+            stripped="${stripped%.*}"
+            printf '%s\n' "$name"
+            if [[ -n "$stripped" && "${stripped}.dylib" != "$name" ]]; then
+                printf '%s.dylib\n' "$stripped"
+            fi
+        }
+
         local queue=("$OUTPUT_DIR/bin/tesseract")
-        local target dependency dependency_name source_path
         while [[ ${#queue[@]} -gt 0 ]]; do
             target="${queue[0]}"
-            queue=("${queue[@]:1}")
+            queue=(${queue[@]+"${queue[@]:1}"})
             while read -r dependency; do
                 [[ -n "$dependency" ]] || continue
                 case "$dependency" in
@@ -796,6 +897,7 @@ if [[ "$USE_STATIC" != "1" ]]; then
                         ;;
                 esac
                 dependency_name="$(basename "$dependency")"
+
                 source_path=""
                 if [[ "$dependency" == @* ]]; then
                     if [[ -f "$OUTPUT_DIR/bin/$dependency_name" ]]; then
@@ -804,13 +906,50 @@ if [[ "$USE_STATIC" != "1" ]]; then
                 else
                     source_path="$dependency"
                 fi
+
                 if [[ ! -f "$source_path" ]]; then
-                    for prefix in /opt/homebrew /usr/local; do
-                        source_path="$(find "$prefix" -type f -name "$dependency_name" -print 2>/dev/null | head -n 1 || true)"
+                    local candidate_dirs name
+                    candidate_dirs="$(image_rpaths "$target" | tr '\n' ' ')"
+                    candidate_dirs="$candidate_dirs $search_dirs /opt/homebrew/lib /usr/local/lib"
+                    for candidate in /opt/homebrew/opt/*/lib /usr/local/opt/*/lib; do
+                        [[ -d "$candidate" ]] || continue
+                        candidate_dirs="$candidate_dirs $candidate"
+                    done
+
+                    source_path=""
+                    for candidate in $candidate_dirs; do
+                        [[ -d "$candidate" ]] || continue
+                        for name in $(name_candidates "$dependency_name"); do
+                            if [[ -f "$candidate/$name" ]]; then
+                                source_path="$candidate/$name"
+                                break
+                            fi
+                        done
                         [[ -n "$source_path" ]] && break
                     done
                 fi
-                [[ -f "$source_path" ]] || fail "could not locate macOS dependency $dependency"
+
+                if [[ ! -f "$source_path" ]]; then
+                    for prefix in /opt/homebrew /usr/local; do
+                        for name in $(name_candidates "$dependency_name"); do
+                            source_path="$(find -L "$prefix" -type f -name "$name" \
+                                -print 2>/dev/null | head -n 1 || true)"
+                            [[ -n "$source_path" ]] && break
+                        done
+                        [[ -n "$source_path" ]] && break
+                    done
+                fi
+
+                if [[ ! -f "$source_path" ]]; then
+                    echo "Searched these directories for $dependency_name:" >&2
+                    for candidate in "$OUTPUT_DIR/bin" $candidate_dirs; do
+                        echo "  $candidate: $(ls -1 "$candidate" 2>/dev/null | wc -l | tr -d ' ') entries" >&2
+                    done
+                    echo "The Mach-O header of $target:" >&2
+                    otool -L "$target" >&2 || true
+                    fail "could not locate macOS dependency $dependency"
+                fi
+
                 if [[ ! -e "$OUTPUT_DIR/bin/$dependency_name" ]]; then
                     cp -L "$source_path" "$OUTPUT_DIR/bin/$dependency_name"
                     chmod 755 "$OUTPUT_DIR/bin/$dependency_name"
@@ -819,6 +958,11 @@ if [[ "$USE_STATIC" != "1" ]]; then
                         install_name_tool -id "@rpath/$dependency_name" \
                             "$OUTPUT_DIR/bin/$dependency_name" || exit 1
                     fi
+                    shipped_dir="$(dirname "$source_path")"
+                    case " $search_dirs " in
+                        *" $shipped_dir "*) ;;
+                        *) search_dirs="$search_dirs $shipped_dir " ;;
+                    esac
                 fi
                 install_name_tool -change "$dependency" "@loader_path/$dependency_name" "$target" || exit 1
             done < <(otool -L "$target" | awk 'NR > 1 {print $1}')
