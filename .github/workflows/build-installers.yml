@@ -19,9 +19,21 @@ name: Build installers
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to rebuild the installers for (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
   push:
     tags:
       - "v*"
+
+# The tag the installers are built for and published under. A manual run is
+# started from a branch, so the tag comes from the input; a tag push takes it
+# from the ref that triggered the workflow.
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 # GitHub hands a workflow the smallest token the repository settings allow,
 # and on a repository with the restricted default that is read-only, which
@@ -491,10 +503,14 @@ jobs:
     # One bundle that runs natively on both architectures. The two native
     # builds are combined with lipo; a native library that exists for only
     # one architecture aborts the merge instead of producing a bundle that
-    # is broken on the other Mac. The merge takes ~60 min on the current
-    # runners, so the timeout is 90 min.
+    # is broken on the other Mac.
+    #
+    # The merge is slow: every Mach-O file in the bundle is combined with
+    # lipo, the result is signed again and then packaged into a DMG and a
+    # PKG. GitHub's macOS runners also have a queue for the Apple Silicon
+    # images, which eats into the same budget, so the timeout is 180 minutes.
     needs: [macos-arm64, macos-x64]
-    timeout-minutes: 90
+    timeout-minutes: 180
     continue-on-error: true
     # The merge is a packaging step, so the newest Apple Silicon image is the
     # right host for it; macos-14 no longer exists.
@@ -517,7 +533,8 @@ jobs:
       - name: Build the universal2 DMG and PKG
         run: |
           chmod +x packaging/macos/build_macos.sh packaging/build_assets.py
-          ./packaging/macos/build_macos.sh --arch universal2
+          python packaging/ci/with_diagnostics.py "Building the universal2 DMG and PKG" \
+            ./packaging/macos/build_macos.sh --arch universal2
       - name: Write checksums
         run: python packaging/write_checksums.py
       - uses: actions/upload-artifact@v4
@@ -586,6 +603,8 @@ jobs:
           name: pdfstudio-macos-x64
           path: dist
       - name: Write the checksums and the release notes
+        env:
+          PDFSTUDIO_RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
           python packaging/write_checksums.py
           python packaging/write_release_notes.py
@@ -597,6 +616,10 @@ jobs:
       - name: Publish the GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          # On a manual run the workflow is started from a branch, so the
+          # release has to be told which tag it belongs to. Without this the
+          # action would publish a release called "main".
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
             dist/pdfstudio.deb
             dist/pdfstudio_*.deb
@@ -614,3 +637,77 @@ jobs:
             dist/RELEASE.txt
           fail_on_unmatched_files: false
           body_path: dist/RELEASE.txt
+
+  publish-universal2:
+    # Adds the universal2 installers to the release that was already
+    # published.
+    #
+    # The merge takes much longer than the other builds, so it is not a
+    # requirement of the release job: the release is published as soon as
+    # the installers it promises are ready. This job waits for both the
+    # release and the merge, and only runs when the merge succeeded.
+    needs: [release, macos-universal2]
+    if: ${{ always() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Uploading assets to a release writes to the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The checksums and the release notes have to cover every installer,
+      # not only the universal2 ones, so the other downloads are collected
+      # again before they are rewritten.
+      - name: Download the Linux installer
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-linux-deb
+          path: dist
+      - name: Download the Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-windows-msi
+          path: dist
+      - name: Download the Apple Silicon macOS installers
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-arm64
+          path: dist
+      - name: Download the Intel macOS installers
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-x64
+          path: dist
+      - name: Download the universal2 macOS installers
+        # The merge is allowed to fail, so this download may not find an
+        # artifact. The step below checks whether the files are there.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-universal2
+          path: dist
+      - name: Write the checksums and the release notes
+        env:
+          PDFSTUDIO_RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          python packaging/write_checksums.py
+          python packaging/write_release_notes.py
+      - name: Attach the universal2 installers to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          universal=(dist/pdfstudio_*_universal2.dmg dist/pdfstudio_*_universal2.pkg)
+          if (( ${#universal[@]} == 0 )); then
+            echo "The universal2 merge did not produce an installer."
+            echo "The release is left unchanged."
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" "${universal[@]}" --clobber
+          gh release upload "$RELEASE_TAG" dist/SHA256SUMS dist/RELEASE.txt --clobber
+          gh release edit "$RELEASE_TAG" --notes-file dist/RELEASE.txt

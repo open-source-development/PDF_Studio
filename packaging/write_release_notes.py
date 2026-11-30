@@ -37,12 +37,39 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 
-VERSION = "0.1.0"
 
+def _read_version() -> str:
+    """Return the project version from pyproject.toml.
+
+    The release notes name the exact files a user can download, and those
+    names carry the version. Reading the version from the project metadata
+    keeps the notes correct when the version is bumped, instead of leaving
+    them to describe files that were never built.
+    """
+
+    pyproject = ROOT / "pyproject.toml"
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return "0.0.0"
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("version"):
+            _, _, value = stripped.partition("=")
+            value = value.strip().strip('"').strip("'")
+            if value:
+                return value
+    return "0.0.0"
+
+
+VERSION = _read_version()
+
+# The file names in the tables below carry the version, so they are written
+# with a placeholder and filled in when the notes are built.
 PLATFORMS = (
     (
         "Linux (Ubuntu/Debian x86_64)",
-        ("pdfstudio_0.1.0_amd64.deb", "pdfstudio.deb"),
+        ("pdfstudio_{version}_amd64.deb", "pdfstudio.deb"),
         "sudo apt install ./pdfstudio.deb",
         "Python, Qt, PyMuPDF, ONNX Runtime, RapidOCR and a Tesseract OCR "
         "runtime with English language data are bundled. Tesseract and "
@@ -51,9 +78,9 @@ PLATFORMS = (
     (
         "Linux (portable archive, no package manager needed)",
         (
-            "pdfstudio_0.1.0_amd64.tar.xz",
+            "pdfstudio_{version}_amd64.tar.xz",
             "pdfstudio.tar.xz",
-            "pdfstudio_0.1.0_amd64.tar.gz",
+            "pdfstudio_{version}_amd64.tar.gz",
             "pdfstudio.tar.gz",
         ),
         "tar -xJf pdfstudio.tar.xz && ./pdfstudio/run.sh",
@@ -65,7 +92,7 @@ PLATFORMS = (
     ),
     (
         "Windows (x64)",
-        ("pdfstudio_0.1.0_x64.msi", "pdfstudio.msi"),
+        ("pdfstudio_{version}_x64.msi", "pdfstudio.msi"),
         "double-click pdfstudio.msi (or: msiexec /i pdfstudio.msi)",
         "Python, Qt, PyMuPDF, ONNX Runtime, RapidOCR, a Tesseract OCR runtime "
         "and the MSVC C++ runtime are bundled. No Visual C++ redistributable "
@@ -73,25 +100,25 @@ PLATFORMS = (
     ),
     (
         "macOS (Apple Silicon, arm64)",
-        ("pdfstudio_0.1.0_arm64.dmg", "pdfstudio_0.1.0_arm64.pkg"),
-        "open pdfstudio_0.1.0_arm64.dmg, or install the .pkg with "
-        'installer -pkg pdfstudio_0.1.0_arm64.pkg -target /',
+        ("pdfstudio_{version}_arm64.dmg", "pdfstudio_{version}_arm64.pkg"),
+        "open pdfstudio_{version}_arm64.dmg, or install the .pkg with "
+        'installer -pkg pdfstudio_{version}_arm64.pkg -target /',
         "The application bundle carries Python, Qt, PyMuPDF, ONNX Runtime, "
         "RapidOCR and a Tesseract OCR runtime with English language data.",
     ),
     (
         "macOS (Intel, x86_64)",
-        ("pdfstudio_0.1.0_x64.dmg", "pdfstudio_0.1.0_x64.pkg"),
-        "open pdfstudio_0.1.0_x64.dmg, or install the .pkg with "
-        'installer -pkg pdfstudio_0.1.0_x64.pkg -target /',
+        ("pdfstudio_{version}_x64.dmg", "pdfstudio_{version}_x64.pkg"),
+        "open pdfstudio_{version}_x64.dmg, or install the .pkg with "
+        'installer -pkg pdfstudio_{version}_x64.pkg -target /',
         "The application bundle carries Python, Qt, PyMuPDF, ONNX Runtime, "
         "RapidOCR and a Tesseract OCR runtime with English language data.",
     ),
     (
         "macOS (universal2: Intel and Apple Silicon in one file)",
-        ("pdfstudio_0.1.0_universal2.dmg", "pdfstudio_0.1.0_universal2.pkg"),
-        "open pdfstudio_0.1.0_universal2.dmg, or install the .pkg with "
-        'installer -pkg pdfstudio_0.1.0_universal2.pkg -target /',
+        ("pdfstudio_{version}_universal2.dmg", "pdfstudio_{version}_universal2.pkg"),
+        "open pdfstudio_{version}_universal2.dmg, or install the .pkg with "
+        'installer -pkg pdfstudio_{version}_universal2.pkg -target /',
         "One bundle that runs natively on both architectures. The two native "
         "builds are combined with lipo.",
     ),
@@ -155,7 +182,12 @@ def _source_tag() -> str:
     local build the tag that points at HEAD is used, and when there is none
     the notes say so instead of guessing.
     """
-    env_tag = os.environ.get("GITHUB_REF_NAME", "")
+    # PDFSTUDIO_RELEASE_TAG is set by the release workflow when the build is
+    # started by hand for an existing tag. On such a run GITHUB_REF_NAME is
+    # the branch that was checked out, not the tag, so it must not be used.
+    env_tag = os.environ.get("PDFSTUDIO_RELEASE_TAG", "") or os.environ.get(
+        "GITHUB_REF_NAME", ""
+    )
     if env_tag.startswith("v"):
         return env_tag
     for command in (
@@ -190,6 +222,12 @@ def build_release_notes(dist: Path, version: str) -> str:
     macos_expected = False
     macos_available = False
     for title, names, install, detail in PLATFORMS:
+        # The file names and the install commands carry the version, which is
+        # filled in here so that a version bump does not have to be copied
+        # into this script by hand.
+        names = [name.format(version=version) for name in names]
+        install = install.format(version=version)
+        detail = detail.format(version=version)
         available = [name for name in names if (dist / name).is_file()]
         is_macos = title.startswith("macOS")
         if is_macos:

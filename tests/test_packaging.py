@@ -727,6 +727,38 @@ def test_release_notes_state_that_nothing_must_be_installed(tmp_path):
     assert "Python, Tesseract" in notes
 
 
+def test_release_notes_use_the_version_of_the_release(tmp_path):
+    # The file names carry the version, so a release with a different
+    # version has to describe its own files and not the ones of an older
+    # release.
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "pdfstudio_0.2.0_amd64.deb").write_bytes(b"deb")
+    (dist / "pdfstudio_0.2.0_arm64.dmg").write_bytes(b"dmg")
+
+    notes = write_release_notes.build_release_notes(dist, "0.2.0")
+
+    assert "pdfstudio_0.2.0_amd64.deb" in notes
+    assert "pdfstudio_0.2.0_arm64.dmg" in notes
+    assert "pdfstudio_0.1.0" not in notes
+
+
+def test_release_notes_name_the_tag_the_build_came_from(tmp_path, monkeypatch):
+    # A workflow that is started by hand for an existing tag checks out a
+    # branch, so the tag has to be passed in explicitly. Otherwise the notes
+    # would name the branch instead of the release.
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "pdfstudio_0.1.0_amd64.deb").write_bytes(b"deb")
+
+    monkeypatch.setenv("PDFSTUDIO_RELEASE_TAG", "v0.1.0")
+    monkeypatch.setenv("GITHUB_REF_NAME", "main")
+
+    notes = write_release_notes.build_release_notes(dist, "0.1.0")
+
+    assert "built from tag v0.1.0" in notes
+
+
 # ---------------------------------------------------------------------------
 # The macOS build script
 # ---------------------------------------------------------------------------

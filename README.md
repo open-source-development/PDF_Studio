@@ -383,7 +383,7 @@ Tests redirect all application state with `PDF_STUDIO_HOME` and run Qt offscreen
 The suite includes recovery-store, encrypted-recovery, external-change, and
 recovery-dialog contracts.
 Some tests are skipped when the relevant external engine is not installed. The
-suite currently has 218 tests, including Office/HTML export, direct text-edit,
+suite currently has 220 tests, including Office/HTML export, direct text-edit,
 tab-close, home-layout, text-replacement, OCR, legal-contract, and
 bridge-protocol coverage.
 

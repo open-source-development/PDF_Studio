@@ -241,7 +241,7 @@ A feature is not "done" because a dialog exists. It is done when:
 ## 6. Verification commands
 
 ```bash
-# Automated suite (218 unit/service/UI tests at the time of this preview)
+# Automated suite (220 unit/service/UI tests at the time of this preview)
 .venv/bin/python -m pytest
 
 # Static checks

@@ -582,6 +582,7 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | `macos-x64` | `macos-15-intel` | `pdfstudio_0.1.0_x64.dmg`, `.pkg` |
 | `macos-universal2` | `macos-15` | `pdfstudio_0.1.0_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
+| `publish-universal2` | `ubuntu-24.04` | the universal2 installers, added to the published release |
 
 The `release` job needs every other job except `macos-universal2`, and only
 three of them gate it: `test`, `linux-deb` and `windows-msi`, which are the
@@ -603,15 +604,37 @@ so that the downloads are described by a single list.
 
 `macos-universal2` is not a requirement of the `release` job either. Its
 `lipo` merge of two roughly 250 MB application bundles takes about an hour on
-GitHub's macOS runners, which is longer than a job timeout should allow, and
-the `macos-arm64` and `macos-x64` jobs already publish macOS installers. The
-job keeps running and keeps its own timeout; when the merge succeeds, a re-run
-of the `release` job adds the universal2 files to the release.
+GitHub's macOS runners, and the Apple Silicon images also have a queue, so the
+job is given 180 minutes and is allowed to fail. The `macos-arm64` and
+`macos-x64` jobs already publish macOS installers, so a failed merge must not
+stop an installable release from being published.
+
+The universal2 installers are therefore added to the release by a separate
+job, `publish-universal2`. It waits for both the `release` job and the merge,
+and attaches the two universal2 files to the release that was already
+published, regenerates `SHA256SUMS` and `RELEASE.txt` over the complete set of
+installers and updates the release note. When the merge did not succeed the
+job finds no universal2 file and leaves the release unchanged.
 
 Release tagging or manual dispatch uploads the artifacts. The `release` job
 publishes them as a real GitHub Release with the checksums and the generated
 release notes. Signing secrets must be wired into the workflow for production
 releases.
+
+A manual run asks for the tag to build:
+
+```
+workflow_dispatch:
+  inputs:
+    tag:
+      description: "Existing release tag to rebuild the installers for (e.g. v0.1.0)"
+```
+
+The input matters. A manual run starts from a branch, so without it the
+release would be published under the name of the branch and the artifacts would
+be built from the branch instead of from the tag. The tag is passed to the
+release notes through `PDFSTUDIO_RELEASE_TAG`, and the notes name it as the
+commit the installers were built from.
 
 ### Diagnosing a failed build
 
@@ -710,6 +733,13 @@ python packaging/write_release_notes.py
 
 Both scripts are run by the build scripts and by the release job in the
 continuous-integration workflow.
+
+The release notes describe the exact files a user can download, so the file
+names in the notes carry the version number. They are derived from
+`pyproject.toml`, not hardcoded: when the version is bumped the notes
+automatically list `pdfstudio_<version>_amd64.deb`, `pdfstudio_<version>_arm64.dmg`
+and so on instead of the old names. This prevents the notes from describing
+files that were never built.
 
 ## Function coverage
 
