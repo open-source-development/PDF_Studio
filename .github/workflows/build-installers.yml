@@ -491,10 +491,10 @@ jobs:
     # One bundle that runs natively on both architectures. The two native
     # builds are combined with lipo; a native library that exists for only
     # one architecture aborts the merge instead of producing a bundle that
-    # is broken on the other Mac. The merge takes ~35 min on the current
-    # runners, so the timeout is 60 min.
+    # is broken on the other Mac. The merge takes ~60 min on the current
+    # runners, so the timeout is 90 min.
     needs: [macos-arm64, macos-x64]
-    timeout-minutes: 60
+    timeout-minutes: 90
     continue-on-error: true
     # The merge is a packaging step, so the newest Apple Silicon image is the
     # right host for it; macos-14 no longer exists.
@@ -543,7 +543,10 @@ jobs:
       - windows-msi-linux
       - macos-arm64
       - macos-x64
-      - macos-universal2
+    # macos-universal2 is deliberately not a hard requirement: its lipo merge
+    # takes ~60 min on GitHub's macOS runners and is allowed to fail (the
+    # arm64 and x64 jobs already publish macOS installers). Universal2 assets
+    # land in a re-run of this job once the merge succeeds.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Creating a GitHub Release writes to the repository, which is the one
@@ -555,15 +558,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Download the installers
+      # The artifacts are fetched one by one by their exact name. A glob
+      # pattern cannot express "these four and not the others", and the
+      # artifacts that must stay out of the release carry the same file names
+      # as the ones that must go in: pdfstudio-windows-msi-linux builds the
+      # same MSI with the Linux-hosted wixl compiler, and it is a verification
+      # artifact only. The raw macOS app bundles are build inputs for the
+      # universal2 merge, not release downloads.
+      - name: Download the Linux installer
         uses: actions/download-artifact@v4
         with:
+          name: pdfstudio-linux-deb
           path: dist
-          merge-multiple: true
-          # The Linux-built MSI is deliberately not merged in: it carries the
-          # same file names as the native installer, and only one Windows
-          # installer is published.
-          pattern: pdfstudio-*
+      - name: Download the Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-windows-msi
+          path: dist
+      - name: Download the Apple Silicon macOS installers
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-arm64
+          path: dist
+      - name: Download the Intel macOS installers
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-x64
+          path: dist
       - name: Write the checksums and the release notes
         run: |
           python packaging/write_checksums.py
