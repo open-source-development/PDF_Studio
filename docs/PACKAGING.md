@@ -583,19 +583,30 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | `macos-universal2` | `macos-15` | `pdfstudio_0.1.0_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
 
-The `release` job needs every other job, but only three of them gate it:
-`test`, `linux-deb` and `windows-msi`, which are the three installers the
-release promises. The others carry `continue-on-error`, because their output is
-either a check rather than a published artifact (`windows-msi-linux`, whose
-installer has the same file names as the native one) or is built on demand
-(macOS, which cannot be built on a Linux machine at all). A failed on-demand
-build must not stop an installable release from being published.
+The `release` job needs every other job except `macos-universal2`, and only
+three of them gate it: `test`, `linux-deb` and `windows-msi`, which are the
+three installers the release promises. The others carry `continue-on-error`,
+because their output is either a check rather than a published artifact
+(`windows-msi-linux`, whose installer has the same file names as the native
+one) or is built on demand (macOS, which cannot be built on a Linux machine at
+all). A failed on-demand build must not stop an installable release from being
+published.
 
 The `windows-msi-linux` job runs on every tag as a check that the Windows
 bundle can be produced without a Windows machine. Its installer is not merged
 into the release: it carries the same file names as the native installer, and
-only one Windows installer is published. The checksum file is written once, by
-the `release` job, so that the downloads are described by a single list.
+only one Windows installer is published. The `release` job therefore fetches
+each artifact by its exact name instead of by a glob, because a glob cannot
+express "these four and not the others" and the two Windows jobs write files
+with identical names. The checksum file is written once, by the `release` job,
+so that the downloads are described by a single list.
+
+`macos-universal2` is not a requirement of the `release` job either. Its
+`lipo` merge of two roughly 250 MB application bundles takes about an hour on
+GitHub's macOS runners, which is longer than a job timeout should allow, and
+the `macos-arm64` and `macos-x64` jobs already publish macOS installers. The
+job keeps running and keeps its own timeout; when the merge succeeds, a re-run
+of the `release` job adds the universal2 files to the release.
 
 Release tagging or manual dispatch uploads the artifacts. The `release` job
 publishes them as a real GitHub Release with the checksums and the generated

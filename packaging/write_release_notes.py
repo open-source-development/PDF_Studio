@@ -187,14 +187,18 @@ def build_release_notes(dist: Path, version: str) -> str:
     ]
 
     present = False
-    missing_macos = False
+    macos_expected = False
+    macos_available = False
     for title, names, install, detail in PLATFORMS:
         available = [name for name in names if (dist / name).is_file()]
+        is_macos = title.startswith("macOS")
+        if is_macos:
+            macos_expected = True
         if not available:
-            if title.startswith("macOS"):
-                missing_macos = True
             continue
         present = True
+        if is_macos:
+            macos_available = True
         lines.append(title)
         for name in available:
             size = (dist / name).stat().st_size
@@ -210,7 +214,10 @@ def build_release_notes(dist: Path, version: str) -> str:
         lines.append("No installers were found in dist/.")
         lines.append("")
 
-    if missing_macos:
+    # The note is only correct when no macOS installer at all is present. One
+    # architecture is enough to publish a macOS download, and saying "no macOS
+    # installer is listed above" next to one that is listed would be wrong.
+    if macos_expected and not macos_available:
         lines.append("macOS: built on demand")
         lines.append("")
         lines.append("No macOS installer is listed above because none is present")
