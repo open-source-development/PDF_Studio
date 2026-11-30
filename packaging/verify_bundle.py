@@ -114,6 +114,12 @@ REQUIREMENTS: tuple[Requirement, ...] = (
             "**/libpython3.*.so*",
             "**/libpython3.*.dylib",
             "**/python3*.dll",
+            # A macOS Python built as a framework carries the interpreter in
+            # the framework itself, so there is no "libpython3.x.dylib" in
+            # the bundle: the runtime is the framework's binary.
+            "**/Python.framework/Versions/*/Python",
+            "**/*framework/Versions/*/Python",
+            "**/python3__dot__*/Versions/*/Python",
         ),
         description="the bundled CPython interpreter",
     ),
@@ -152,6 +158,10 @@ REQUIREMENTS: tuple[Requirement, ...] = (
         patterns=(
             "**/platforms/libqxcb.so",
             "**/platforms/qcocoa.so",
+            # On macOS the Cocoa plugin is a dylib, not a shared object with
+            # the ".so" suffix.
+            "**/platforms/libqcocoa.dylib",
+            "**/platforms/libqminimal.dylib",
             "**/platforms/qwindows.dll",
             "**/platforms/libqoffscreen.so",
         ),
@@ -515,6 +525,29 @@ def _check_architecture(root: Path, expected: str) -> Check:
     )
 
 
+def _bundle_layout(root: Path, depth: int = 3) -> list[str]:
+    """Describe the directories of a bundle, one line per directory.
+
+    A check that fails because a file is not where the checker expected it
+    says nothing about where the file actually is. This listing is printed
+    with the failed check so the next run starts from a fact instead of
+    another guess.
+    """
+
+    lines: list[str] = []
+    for current, directories, files in os.walk(root):
+        directories.sort()
+        relative = Path(current).relative_to(root)
+        if len(relative.parts) >= depth:
+            directories[:] = []
+            continue
+        lines.append(
+            f"{relative.as_posix() or '.'}/ "
+            f"({len(files)} file(s), {len(directories)} subdirectory(ies))"
+        )
+    return lines[:80]
+
+
 def verify(
     root: Path,
     *,
@@ -538,6 +571,8 @@ def verify(
         for requirement in REQUIREMENTS
     ]
 
+    layout: list[str] | None = None
+
     for requirement in requirements:
         matches = [
             relative for relative in files if _matches(relative, requirement.patterns)
@@ -549,6 +584,8 @@ def verify(
             detail = "optional and not bundled"
         else:
             detail = f"missing: {requirement.description}"
+            if layout is None:
+                layout = _bundle_layout(root)
         checks.append(
             Check(
                 name=requirement.name,
@@ -645,6 +682,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  [{status}] {check.name}: {check.detail}")
 
     if failed:
+        print("\nThe directories of the bundle:", file=sys.stderr)
+        for line in _bundle_layout(args.bundle.resolve()):
+            print(f"  {line}", file=sys.stderr)
         print(f"\n{len(failed)} check(s) failed.", file=sys.stderr)
         return 1
 
