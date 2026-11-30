@@ -956,3 +956,84 @@ def test_build_script_parses_the_architecture_list(tmp_path):
         "arm64",
         "x86_64",
     ]
+
+
+# ---------------------------------------------------------------------------
+# The screenshot capture script
+# ---------------------------------------------------------------------------
+
+SCREENSHOT_SCRIPT = ROOT / "scripts" / "capture_screenshots.py"
+SCREENSHOT_DIR = ROOT / "docs" / "screenshots"
+
+
+def test_capture_script_imports_without_error():
+    """The script must import cleanly; otherwise the CI screenshots job fails."""
+
+    # Import the script as a module. It has one side effect: it points
+    # PDF_STUDIO_HOME at a throw-away directory, so the previous value is
+    # restored afterwards and the rest of the test run is unaffected.
+    previous = os.environ.get("PDF_STUDIO_HOME")
+    spec = importlib.util.spec_from_file_location("capture", SCREENSHOT_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if previous is None:
+            os.environ.pop("PDF_STUDIO_HOME", None)
+        else:
+            os.environ["PDF_STUDIO_HOME"] = previous
+
+    # The expected functions are present.
+    assert hasattr(module, "main")
+    assert hasattr(module, "build_window")
+    assert hasattr(module, "grab")
+    assert hasattr(module, "show_at_size")
+    assert hasattr(module, "build_pair")
+
+
+def test_capture_script_help_works():
+    """``--help`` exits zero and prints the usage."""
+
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, str(SCREENSHOT_SCRIPT), "--help"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout.lower()
+
+
+def test_repository_screenshots_exist_and_have_the_right_size():
+    """Every picture referenced in the README must exist and have the
+    expected dimensions.
+
+    The CI job renders the pictures afresh and checks the same thing, so
+    a broken or missing picture cannot reach the repository.
+    """
+
+    from PIL import Image
+
+    expected = {
+        "home-light.png": (1600, 1000),
+        "home-dark.png": (1600, 1000),
+        "document-light-welcome.png": (1600, 1000),
+        "document-dark-welcome.png": (1600, 1000),
+        "organize-light-welcome.png": (1600, 1000),
+        "organize-dark-welcome.png": (1600, 1000),
+        "form-light-project-form.png": (1600, 1000),
+        "form-dark-project-form.png": (1600, 1000),
+        "hero-home.png": (3292, 1056),
+        "hero-document.png": (3292, 1056),
+        "hero-organize.png": (3292, 1056),
+        "hero-form.png": (3292, 1056),
+    }
+
+    for name, size in expected.items():
+        path = SCREENSHOT_DIR / name
+        assert path.is_file(), f"{name} is missing"
+        with Image.open(path) as image:
+            assert image.size == size, f"{name} is {image.size}, expected {size}"

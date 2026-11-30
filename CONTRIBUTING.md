@@ -45,6 +45,20 @@ and that new behaviour has a test.
 
 For the shell scripts, check the syntax with `bash -n <script>`.
 
+## Screenshots
+
+The pictures in `docs/screenshots/` are renders of the real application, not
+mock-ups. If you change the interface, refresh them:
+
+```bash
+.venv/bin/python scripts/capture_screenshots.py
+```
+
+The script renders the window with Qt's offscreen plugin, so two runs
+produce the same bytes. It writes into `docs/screenshots/` and never touches
+the settings, the recents or the recovery copies of the machine it runs on.
+`docs/SCREENSHOTS.md` explains the details.
+
 ## Style
 
 - Follow the surrounding code. The project uses 4-space indentation, `from

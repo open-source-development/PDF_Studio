@@ -636,6 +636,20 @@ be built from the branch instead of from the tag. The tag is passed to the
 release notes through `PDFSTUDIO_RELEASE_TAG`, and the notes name it as the
 commit the installers were built from.
 
+### The screenshots in the README
+
+`.github/workflows/tests.yml` has a `screenshots` job. It renders the
+pictures in `docs/screenshots/` from the application with
+`scripts/capture_screenshots.py` and checks that every picture the README
+shows exists, in the repository and in the fresh render, and has the
+expected size. The bytes are not compared, because the exact pixels depend
+on the Qt version of the runner.
+
+The render uses Qt's offscreen platform plugin, which is not connected to a
+window manager. That keeps the pictures reproducible: the same run produces
+the same bytes on every machine, and the window cannot be resized behind
+the script's back. See [`docs/SCREENSHOTS.md`](SCREENSHOTS.md).
+
 ### Diagnosing a failed build
 
 A build script that fails reports *why* in its output, and that output is only

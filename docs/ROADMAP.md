@@ -241,7 +241,7 @@ A feature is not "done" because a dialog exists. It is done when:
 ## 6. Verification commands
 
 ```bash
-# Automated suite (220 unit/service/UI tests at the time of this preview)
+# Automated suite (223 unit/service/UI tests at the time of this preview)
 .venv/bin/python -m pytest
 
 # Static checks
@@ -250,6 +250,9 @@ A feature is not "done" because a dialog exists. It is done when:
 
 # End-to-end UI smoke with screenshots
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_workflows.py
+
+# Regenerate the README screenshots (light and dark)
+.venv/bin/python scripts/capture_screenshots.py
 
 # Regenerate the synthetic fixtures
 .venv/bin/python scripts/make_samples.py

@@ -8,6 +8,65 @@ protect documents without forcing them through a cloud account.
 PDF Studio is an independent product concept. It is not affiliated with Adobe.
 Adobe Acrobat is referenced only as a category benchmark.
 
+<p align="center">
+  <img src="docs/screenshots/hero-home.png" alt="PDF Studio in light and dark mode" width="100%">
+</p>
+
+## Screenshots
+
+Every picture below is a render of the real application, not a mock-up. The
+light and the dark theme are shown side by side; the theme is switched in
+*View → Appearance* and is remembered between sessions.
+
+<p align="center">
+  <img src="docs/screenshots/hero-home.png" alt="The home screen in light and dark mode" width="100%">
+</p>
+
+The home screen is the starting point: open a PDF, import a Word, Excel,
+PowerPoint, text or image file, merge files, turn images into a PDF, or
+compare two documents. Recent documents and the guided quick tools are on the
+same screen.
+
+<p align="center">
+  <img src="docs/screenshots/hero-document.png" alt="Reading a document in light and dark mode" width="100%">
+</p>
+
+With a document open the workspace splits into a thumbnail rail, the page
+canvas and an inspector that shows the page metadata. Read, comment, edit
+text in place, organise pages, convert, fill forms and protect are all
+available from the same toolbar.
+
+<p align="center">
+  <img src="docs/screenshots/hero-organize.png" alt="The page grid in light and dark mode" width="100%">
+</p>
+
+The page grid is where pages are reordered, rotated, inserted, deleted and
+extracted. Drag a thumbnail to move it, or shift-click to select a range.
+
+<p align="center">
+  <img src="docs/screenshots/hero-form.png" alt="Filling a form in light and dark mode" width="100%">
+</p>
+
+Fill & Sign lists the form fields of the document on the left, with the
+field type, the current value and the way the field is written back. A
+signature can be placed as an image; cryptographic signing is not part of
+this preview.
+
+The single pictures are in [`docs/screenshots/`](docs/screenshots/):
+`home-light.png`, `home-dark.png`, `document-light-welcome.png`,
+`document-dark-welcome.png`, `organize-light-welcome.png`,
+`organize-dark-welcome.png`, `form-light-project-form.png` and
+`form-dark-project-form.png`. They are regenerated from the application with:
+
+```bash
+python scripts/capture_screenshots.py
+```
+
+The script renders the real window with Qt's offscreen plugin, so two runs
+produce the same bytes. [`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md)
+describes what each picture shows and how the check on the build server
+works.
+
 ## Status
 
 **0.1.0 development preview.** The reader, review, organise, form, visual
@@ -383,7 +442,7 @@ Tests redirect all application state with `PDF_STUDIO_HOME` and run Qt offscreen
 The suite includes recovery-store, encrypted-recovery, external-change, and
 recovery-dialog contracts.
 Some tests are skipped when the relevant external engine is not installed. The
-suite currently has 220 tests, including Office/HTML export, direct text-edit,
+suite currently has 223 tests, including Office/HTML export, direct text-edit,
 tab-close, home-layout, text-replacement, OCR, legal-contract, and
 bridge-protocol coverage.
 
@@ -397,6 +456,8 @@ bridge-protocol coverage.
   shell: wire rules, document identity, and the full method catalogue.
 - [`docs/PACKAGING.md`](docs/PACKAGING.md) — how to build every installer, and what each one
   contains.
+- [`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md) — what each picture in the gallery shows, and how to
+  regenerate them.
 - [`docs/TESSERACT.md`](docs/TESSERACT.md) — how the bundled Tesseract runtime is built.
 - [`docs/LICENSING.md`](docs/LICENSING.md) — the AGPL-3.0 policy, what a redistributor owes, and
   the third-party obligations.

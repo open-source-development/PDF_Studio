@@ -43,6 +43,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
+      - name: Install the Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          # The Qt runtime that PySide6 needs is not part of the wheel: the
+          # wheel ships Qt itself, but the graphics, font and input stacks
+          # that Qt talks to come from the operating system. Without them
+          # importing PySide6 fails with a missing libglib-2.0.so.0 or
+          # libGL.so.1 and the test suite cannot even be collected.
+          #
+          # The list is the same one the release build uses, so the suite
+          # runs against the libraries the installers are built against.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
+              | tr '\n' ' ')
       - name: Licence headers
         run: python scripts/apply_license_headers.py --check
       - name: Static checks
@@ -67,3 +82,85 @@ jobs:
         run: python launcher.py --setup-only
       - name: Import check
         run: .venv/bin/python -c "import pdf_studio, PySide6, pymupdf; print(pdf_studio.__version__)"
+
+  screenshots:
+    name: screenshots
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Install the Qt runtime libraries
+        run: |
+          # The Qt runtime that PySide6 needs is not part of the wheel: the
+          # wheel ships Qt itself, but the graphics, font and input stacks
+          # that Qt talks to come from the operating system. Without them
+          # importing PySide6 fails with a missing libglib-2.0.so.0 or
+          # libGL.so.1 and nothing is rendered.
+          #
+          # The list is the same one the release build uses, so the pictures
+          # are rendered against the libraries the installers are built
+          # against.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
+              | tr '\n' ' ')
+      - name: Capture the screenshots
+        run: python scripts/capture_screenshots.py --out-dir "$RUNNER_TEMP/shots"
+      - name: The screenshots in the repository are complete
+        run: |
+          # The pictures in the README are regenerated from the application.
+          # This checks that every picture the README shows exists, in the
+          # repository and in a fresh render, and has the size it is
+          # supposed to have. A broken, missing or wrongly sized picture
+          # cannot reach the repository.
+          #
+          # The bytes are not compared: the exact pixels depend on the Qt
+          # version of the runner, and a different Qt would report a
+          # difference that nobody has to fix.
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          from PIL import Image
+
+          expected = {
+              "home-light.png": (1600, 1000),
+              "home-dark.png": (1600, 1000),
+              "document-light-welcome.png": (1600, 1000),
+              "document-dark-welcome.png": (1600, 1000),
+              "organize-light-welcome.png": (1600, 1000),
+              "organize-dark-welcome.png": (1600, 1000),
+              "form-light-project-form.png": (1600, 1000),
+              "form-dark-project-form.png": (1600, 1000),
+              "hero-home.png": (3292, 1056),
+              "hero-document.png": (3292, 1056),
+              "hero-organize.png": (3292, 1056),
+              "hero-form.png": (3292, 1056),
+          }
+          roots = [
+              Path("docs/screenshots"),
+              Path(os.environ["RUNNER_TEMP"]) / "shots",
+          ]
+          failed = False
+          for root in roots:
+              for name, size in expected.items():
+                  path = root / name
+                  if not path.is_file():
+                      print(f"::error file={path}::missing")
+                      failed = True
+                      continue
+                  with Image.open(path) as image:
+                      if image.size != size:
+                          print(
+                              f"::error file={path}::is {image.size[0]}x{image.size[1]}, "
+                              f"expected {size[0]}x{size[1]}"
+                          )
+                          failed = True
+          sys.exit(1 if failed else 0)
+          PY
