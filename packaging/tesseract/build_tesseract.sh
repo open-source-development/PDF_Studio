@@ -658,7 +658,8 @@ build_leptonica() {
             --with-jpeg \
             --with-zlib \
             --without-libwebp \
-            --without-giflib
+            --without-giflib \
+            --without-libopenjp2
     ) || fail "Leptonica configure failed"
 
     # Only the library is needed. The optional command line utilities in
@@ -877,12 +878,11 @@ if [[ "$USE_STATIC" != "1" ]]; then
         local search_dirs=""
         local target dependency dependency_name source_path shipped_dir
 
-        # Print the LC_RPATH paths of a Mach-O image.
+        # Print the LC_RPATH paths of a Mach-O image. The output of otool -l can
+        # vary slightly between macOS versions, so a simple grep for the path
+        # line is more robust than an awk state machine.
         image_rpaths() {
-            otool -l "$1" | awk '
-                /[[:space:]]cmd LC_RPATH[[:space:]]/ { in_rpath = 1; next }
-                in_rpath && /[[:space:]]path[[:space:]]/ { print $2; in_rpath = 0 }
-            '
+            otool -l "$1" 2>/dev/null | grep '^[[:space:]]*path[[:space:]]' | awk '{print $2}'
         }
 
         # The name a Mach-O header references and the same library without the
