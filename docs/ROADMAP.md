@@ -11,9 +11,9 @@ boundaries are explained in `docs/ARCHITECTURE.md`.
 
 **Version:** 0.1.0 development preview  
 **Platform tested:** Linux, offscreen Qt test runs and a local display smoke  
-**Distribution:** self-contained Linux `.deb` and Windows `.msi` previews;
-macOS build script and per-architecture CI jobs in place, pending a native
-macOS runner to produce the artifacts
+**Distribution:** self-contained Linux `.deb` and Windows `.msi` previews, and
+macOS `.dmg`/`.pkg` installers built by the per-architecture CI jobs on
+GitHub's macOS runners and published in the same release
 
 ### Working now
 
@@ -169,7 +169,9 @@ never presented as complete success.
 - Windows `.msi` with Start-menu/desktop shortcuts, PDF “Open with” support, and
   an optional Authenticode signing hook.
 - macOS `.dmg`/`.pkg` build script for Intel, Apple Silicon, and universal2
-  bundles; native macOS build/CI still required.
+  bundles; the Intel and Apple Silicon installers are built by CI and
+  published in the release, and the universal2 merge is still being made
+  reliable.
 - Automated self-containment verification that gates every installer build.
 - Clean-machine upgrade, uninstall, and file-association tests.
 - Dependency licence inventory and notices in the installer.
@@ -239,7 +241,7 @@ A feature is not "done" because a dialog exists. It is done when:
 ## 6. Verification commands
 
 ```bash
-# Automated suite (88 unit/service/UI tests at the time of this preview)
+# Automated suite (218 unit/service/UI tests at the time of this preview)
 .venv/bin/python -m pytest
 
 # Static checks
