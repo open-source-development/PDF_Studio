@@ -264,7 +264,7 @@ it is installed and falls back to the `zstd` command line tool otherwise, so
 Then prepare the Wine prefix and build:
 
 ```bash
-# Installs Windows Python 3.12.10 into the prefix and creates .venv-windows.
+# Unpacks Windows Python 3.12.10 into the prefix and creates .venv-windows.
 packaging/windows/setup_wine_python.sh /tmp/opencode/wine64
 
 # Freezes the application with PyInstaller under Wine.
@@ -282,7 +282,7 @@ dist/pdfstudio.msi
 dist/pdfstudio_0.1.0_x64.msi
 ```
 
-Two Wine quirks are handled inside the scripts and are worth knowing if you
+Three Wine quirks are handled inside the scripts and are worth knowing if you
 extend them:
 
 - Wine cannot initialise the Python standard streams when the output is
@@ -293,6 +293,15 @@ extend them:
   `setuptools`. `packaging/windows/wine_sitecustomize.py` replaces it with a
   plain read/write copy, and `setup_wine_python.sh` copies that file into the
   virtual environment's `site-packages`, where Python imports it automatically.
+- The python.org Windows installer does not run under Wine. It needs a
+  Windows Installer session and a progress window that Wine does not provide,
+  and it exits with status 126 without installing anything.
+  `setup_wine_python.sh` therefore unpacks the *embeddable* archive instead,
+  which is a plain zip of the same interpreter. The embeddable package ships
+  without `pip` and without the `venv` module, so the script bootstraps `pip`
+  with `get-pip.py`, creates the environment with `virtualenv` (which seeds
+  its own `pip`), and writes the `python312._pth` path files that the
+  embeddable interpreter reads instead of `pyvenv.cfg`.
 
 The `setup_wine_python.sh` script also has to translate the paths that the
 Windows Python opens: a Linux path in a command-line argument is not
@@ -565,13 +574,22 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 
 | Job | Runner | Produces |
 | --- | --- | --- |
+| `test` | `ubuntu-24.04` | licence headers, static checks and the test suite |
 | `linux-deb` | `ubuntu-24.04` | `pdfstudio_0.1.0_amd64.deb`, the portable archives |
 | `windows-msi` | `windows-2022` | `pdfstudio_0.1.0_x64.msi` |
 | `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.0_x64.msi` (check, not published) |
-| `macos-arm64` | `macos-14` | `pdfstudio_0.1.0_arm64.dmg`, `.pkg` |
-| `macos-x64` | `macos-13` | `pdfstudio_0.1.0_x64.dmg`, `.pkg` |
-| `macos-universal2` | `macos-14` | `pdfstudio_0.1.0_universal2.dmg`, `.pkg` |
+| `macos-arm64` | `macos-15` | `pdfstudio_0.1.0_arm64.dmg`, `.pkg` |
+| `macos-x64` | `macos-15-intel` | `pdfstudio_0.1.0_x64.dmg`, `.pkg` |
+| `macos-universal2` | `macos-15` | `pdfstudio_0.1.0_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
+
+The `release` job needs every other job, but only three of them gate it:
+`test`, `linux-deb` and `windows-msi`, which are the three installers the
+release promises. The others carry `continue-on-error`, because their output is
+either a check rather than a published artifact (`windows-msi-linux`, whose
+installer has the same file names as the native one) or is built on demand
+(macOS, which cannot be built on a Linux machine at all). A failed on-demand
+build must not stop an installable release from being published.
 
 The `windows-msi-linux` job runs on every tag as a check that the Windows
 bundle can be produced without a Windows machine. Its installer is not merged
@@ -583,6 +601,59 @@ Release tagging or manual dispatch uploads the artifacts. The `release` job
 publishes them as a real GitHub Release with the checksums and the generated
 release notes. Signing secrets must be wired into the workflow for production
 releases.
+
+### Diagnosing a failed build
+
+A build script that fails reports *why* in its output, and that output is only
+in the run log - and a run log can only be read by an account that has access
+to the repository. The risky build steps therefore run through
+`packaging/ci/with_diagnostics.py`:
+
+```bash
+python packaging/ci/with_diagnostics.py "Building the Debian package" \
+    ./packaging/linux/build_deb.sh
+```
+
+The helper repeats the command's output while it is produced, so the step log
+holds the whole build, and when the command fails it adds the end of that
+output as an error annotation. Annotations are part of the public check
+results, so the reason for a failure can be read with nothing but the public
+API. The exit status of the command is preserved, so a failing build still
+fails the step.
+
+The native Windows build cannot use that helper, because it runs a PowerShell
+script rather than a command. It does the same thing in PowerShell: the build
+output is written to a file, and when the build fails the last forty lines
+are published as one error annotation per line.
+
+### The runtime libraries the build needs
+
+The PySide6 wheel ships Qt itself, but not the graphics, font, input and image
+stacks that Qt talks to, and PyInstaller only bundles the libraries that it
+finds on the machine that freezes the application. A runner that does not have
+them either fails to import PySide6 - `libglib-2.0.so.0` or `libEGL.so.1` is
+usually the first one that is missed - or produces a bundle that cannot
+resolve its own dependencies.
+
+`packaging/ci/runtime-packages.txt` is the single list of those packages. It
+is the complete closure of the shared libraries the frozen bundle uses, every
+name in it exists in the Ubuntu 24.04 archive, and both the `test` job and
+the `linux-deb` job install it:
+
+```bash
+sudo apt-get install -y --no-install-recommends \
+    $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt | tr '\n' ' ')
+```
+
+Adding a dependency to the application means adding the library it needs to
+that file as well, or the next build on a clean runner fails in a way that is
+hard to read.
+
+The bundle check reads the dynamic section of every ELF file in the bundle with
+`objdump`, which is part of the `binutils` package; both jobs install it. A
+machine without `objdump` cannot say that a library is missing, and the check
+would report an incomplete bundle as a complete one, so the tool is required
+rather than optional.
 
 ## Checking that an installer is self-contained
 

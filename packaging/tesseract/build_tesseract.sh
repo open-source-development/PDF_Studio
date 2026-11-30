@@ -485,9 +485,15 @@ build_libtiff() {
 
     stage_static_archive jpeg || fail "libjpeg.a is required to build libtiff statically"
     stage_static_archive z || fail "libz.a is required to build libtiff statically"
+    # libtiff includes the internal libjpeg headers by name, so all of them
+    # have to be in the prefix: "jerror.h" is included by tif_jpeg.c. On
+    # Linux the development package puts them in /usr/include, which is
+    # searched by default, but macOS has no system libjpeg at all, so the
+    # headers are only found when they are staged here.
     stage_system_header jpeglib.h || true
     stage_system_header jconfig.h || true
     stage_system_header jmorecfg.h || true
+    stage_system_header jerror.h || true
     stage_system_header zlib.h || true
     stage_system_header zconf.h || true
 
@@ -824,11 +830,33 @@ if [[ "$USE_STATIC" != "1" ]]; then
             install_name_tool -add_rpath '@loader_path' "$library" || exit 1
         done
         if have codesign; then
-            codesign --force --sign - "$OUTPUT_DIR/bin/tesseract" >/dev/null
+            # The libraries are signed before the executable, from the inside
+            # out. install_name_tool invalidates the signature that the
+            # Homebrew libraries already carry, so the old signature is
+            # removed first and an ad-hoc one is added afterwards.
+            #
+            # A library that still refuses to be signed is reported as a
+            # warning rather than stopping the build: the staged runtime is
+            # verified by running it a few lines further down, and that check
+            # is the one that decides whether the runtime works. Aborting
+            # here would hide that answer behind a signing error.
+            sign_macos_binary() {
+                local binary="$1"
+                if codesign --force --sign - "$binary" >/dev/null 2>&1; then
+                    return 0
+                fi
+                codesign --remove-signature "$binary" >/dev/null 2>&1 || true
+                codesign --force --sign - "$binary" >/dev/null 2>&1
+            }
             for library in "$OUTPUT_DIR"/bin/*.dylib; do
                 [[ -f "$library" ]] || continue
-                codesign --force --sign - "$library" >/dev/null
+                if ! sign_macos_binary "$library"; then
+                    log "warning: could not code-sign $library"
+                fi
             done
+            if ! sign_macos_binary "$OUTPUT_DIR/bin/tesseract"; then
+                log "warning: could not code-sign $OUTPUT_DIR/bin/tesseract"
+            fi
         fi
     }
 

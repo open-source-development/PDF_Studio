@@ -41,7 +41,11 @@
 
     <Icon Id="AppIcon" SourceFile="$(var.AssetsDir)\pdfstudio.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
-    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- ARPNOMODIFY is deliberately not declared here: WixUI_InstallDir
+         already sets it to 1, and declaring it a second time makes the
+         linker fail with LGHT0091 (duplicate symbol). ARPNOREPAIR is not
+         defined by the UI extension, so it is declared here to keep the
+         Repair button out of the maintenance dialog. -->
     <Property Id="ARPNOREPAIR" Value="1" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
