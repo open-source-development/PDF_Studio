@@ -467,8 +467,10 @@ stage_system_header() {
     for candidate in \
         "/usr/include/$header" \
         "/usr/local/include/$header" \
-        "/opt/homebrew/opt/*/include/$header" \
-        "/usr/local/opt/*/include/$header"; do
+        "/usr/include"/*/"$header" \
+        "/usr/local/include"/*/"$header" \
+        "/opt/homebrew/opt"/*/"include/$header" \
+        "/usr/local/opt"/*/"include/$header"; do
         [[ -f "$candidate" ]] || continue
         cp -f "$candidate" "$target"
         return 0
@@ -482,13 +484,25 @@ stage_system_header() {
 # public headers that a package manager installs, so a prefix that only has
 # the archive and jpeglib.h fails much later with a compiler error that does
 # not say where the header was looked for.
+#
+# The archive is required on every platform: without it there is nothing to
+# link against. The headers are only strictly required where we build libjpeg
+# ourselves, because there is no system copy to fall back on. On Linux the
+# compiler's own include path already holds them, so a header that could not
+# be staged is reported as a warning.
 verify_jpeg_prefix() {
     [[ -f "$PREFIX/lib/libjpeg.a" ]] ||
         fail "libjpeg.a is missing from $PREFIX/lib"
+
     local header
     for header in jpeglib.h jconfig.h jmorecfg.h jerror.h; do
-        [[ -f "$PREFIX/include/$header" ]] ||
+        if [[ -f "$PREFIX/include/$header" ]]; then
+            continue
+        fi
+        if [[ "$(uname -s)" == "Darwin" ]]; then
             fail "the JPEG include directory $PREFIX/include is missing $header"
+        fi
+        log "warning: $header was not staged into $PREFIX/include"
     done
 }
 
@@ -634,8 +648,8 @@ build_leptonica() {
     (
         cd "$source_dir"
         PKG_CONFIG_PATH="$pkg_config_path:${PKG_CONFIG_PATH:-}" \
-        CPPFLAGS="-I$PREFIX/include ${extra_cflags[*]}" \
-        LDFLAGS="-L$PREFIX/lib ${extra_ldflags[*]}" \
+        CPPFLAGS="-I$PREFIX/include ${extra_cflags[@]+\"${extra_cflags[@]}\"}" \
+        LDFLAGS="-L$PREFIX/lib ${extra_ldflags[@]+\"${extra_ldflags[@]}\"}" \
         ./configure \
             --prefix="$PREFIX" \
             --enable-static \
@@ -968,10 +982,23 @@ if [[ "$USE_STATIC" != "1" ]]; then
             done < <(otool -L "$target" | awk 'NR > 1 {print $1}')
         done
 
-        install_name_tool -add_rpath '@loader_path' "$OUTPUT_DIR/bin/tesseract" || exit 1
+        # Add a run path to an image, but only when it does not have it
+        # already. install_name_tool refuses a duplicate with "option
+        # '-add_rpath @loader_path' would duplicate path", and the Homebrew
+        # libraries already carry that entry, so the check has to come first.
+        add_rpath_once() {
+            local binary="$1"
+            local path="$2"
+            if image_rpaths "$binary" | grep -Fxq "$path"; then
+                return 0
+            fi
+            install_name_tool -add_rpath "$path" "$binary" || exit 1
+        }
+
+        add_rpath_once "$OUTPUT_DIR/bin/tesseract" '@loader_path'
         for library in "$OUTPUT_DIR"/bin/*.dylib; do
             [[ -f "$library" ]] || continue
-            install_name_tool -add_rpath '@loader_path' "$library" || exit 1
+            add_rpath_once "$library" '@loader_path'
         done
         if have codesign; then
             # The libraries are signed before the executable, from the inside

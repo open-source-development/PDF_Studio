@@ -119,10 +119,12 @@ jobs:
         # needs nothing but the C runtime.
         run: |
           chmod +x packaging/tesseract/fetch_tesseract_source.sh \
-            packaging/tesseract/build_tesseract.sh
+            packaging/tesseract/build_tesseract.sh \
+            packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          packaging/tesseract/build_tesseract.sh \
+          python packaging/ci/with_diagnostics.py "Building the bundled Tesseract runtime" \
+            packaging/tesseract/build_tesseract.sh \
             --source "$source" \
             --output "$PWD/packaging/tesseract/stage" \
             --static
@@ -560,12 +562,7 @@ jobs:
           # The Linux-built MSI is deliberately not merged in: it carries the
           # same file names as the native installer, and only one Windows
           # installer is published.
-          pattern: >-
-            pdfstudio-linux-deb
-            pdfstudio-windows-msi
-            pdfstudio-macos-arm64
-            pdfstudio-macos-x64
-            pdfstudio-macos-universal2
+          pattern: pdfstudio-*
       - name: Write the checksums and the release notes
         run: |
           python packaging/write_checksums.py
