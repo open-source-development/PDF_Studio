@@ -209,6 +209,15 @@ jobs:
       - name: Build MSI
         shell: powershell
         run: |
+          # GitHub runs a PowerShell script with $ErrorActionPreference set
+          # to 'stop'. A native command with a non-zero exit code, and the
+          # error stream that the WiX tools write their diagnostics to, then
+          # stop the step at that line: the log file is never finished and
+          # the reason for the failure is lost behind an exception that says
+          # nothing about the installer. The preference is therefore lowered
+          # for the build itself, and the exit code is checked by hand.
+          $ErrorActionPreference = "Continue"
+
           # The same idea as on the other platforms: the build output is kept
           # in a file and the end of it is published as error annotations
           # when the build fails. The annotations are read through the
@@ -240,13 +249,14 @@ jobs:
           }
           $log = "$env:RUNNER_TEMP\msi-build.log"
           powershell -NoProfile -ExecutionPolicy Bypass `
-            -File packaging/windows/build_msi.ps1 *>&1 |
+            -File packaging/windows/build_msi.ps1 2>&1 |
             Tee-Object -FilePath $log
           $code = $LASTEXITCODE
           if ($null -eq $code) { $code = 1 }
           if ($code -ne 0) {
-            Publish-BuildError "Building the MSI failed (exit $code)" `
-              @(Get-Content $log -Tail 40)
+            $lines = @()
+            if (Test-Path $log) { $lines = @(Get-Content $log -Tail 40) }
+            Publish-BuildError "Building the MSI failed (exit $code)" $lines
             exit $code
           }
       - uses: actions/upload-artifact@v4
