@@ -491,9 +491,10 @@ jobs:
     # One bundle that runs natively on both architectures. The two native
     # builds are combined with lipo; a native library that exists for only
     # one architecture aborts the merge instead of producing a bundle that
-    # is broken on the other Mac.
+    # is broken on the other Mac. The merge takes ~35 min on the current
+    # runners, so the timeout is 60 min.
     needs: [macos-arm64, macos-x64]
-    timeout-minutes: 30
+    timeout-minutes: 60
     continue-on-error: true
     # The merge is a packaging step, so the newest Apple Silicon image is the
     # right host for it; macos-14 no longer exists.
