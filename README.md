@@ -78,6 +78,8 @@ Every release is a GitHub Release on this repository. The artifacts are:
 | Linux (portable) | `pdfstudio_0.1.0_amd64.tar.xz` | `tar -xJf pdfstudio_0.1.0_amd64.tar.xz && ./pdfstudio/run.sh` |
 | Linux (portable, no `xz`) | `pdfstudio_0.1.0_amd64.tar.gz` | `tar -xzf pdfstudio_0.1.0_amd64.tar.gz && ./pdfstudio/run.sh` |
 | Windows (x64) | `pdfstudio_0.1.0_x64.msi` | double-click, or `msiexec /i pdfstudio_0.1.0_x64.msi` |
+| macOS (Apple Silicon) | `pdfstudio_0.1.0_arm64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.0_arm64.pkg -target /` |
+| macOS (Intel) | `pdfstudio_0.1.0_x64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.0_x64.pkg -target /` |
 
 `SHA256SUMS` is published next to them; check it with
 `sha256sum -c SHA256SUMS`. `RELEASE.txt` describes the artifacts in detail.
@@ -91,8 +93,8 @@ they need is inside the application directory.
 
 The Windows MSI is unsigned, so SmartScreen may show an unknown-publisher
 warning. The macOS `.dmg` and `.pkg` are built by the CI workflows from
-`packaging/macos/build_macos.sh`; they are not produced on the Linux build
-host.
+`packaging/macos/build_macos.sh` on GitHub's macOS runners and published
+in the same release.
 
 ## Quick start
 
