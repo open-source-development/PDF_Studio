@@ -46,6 +46,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install the runtime libraries
+        run: |
+          # The Qt runtime that PySide6 needs is not part of the wheel: the
+          # wheel ships Qt itself, but the graphics, font and input stacks
+          # that Qt talks to come from the operating system. Without them
+          # importing PySide6 fails with a missing libglib-2.0.so.0 or
+          # libEGL.so.1 and the test suite cannot even be collected.
+          #
+          # binutils provides objdump, which the packaging tests use to read
+          # the dependencies of an ELF file. Without it the check cannot say
+          # that a library is missing, and a test that depends on it would
+          # fail for the wrong reason.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils \
+            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
+              | tr '\n' ' ')
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -85,13 +101,12 @@ jobs:
           # at a time, which is far slower and can silently drift.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            autoconf automake build-essential ca-certificates cmake \
+            autoconf automake binutils build-essential ca-certificates cmake \
             curl fakeroot dpkg-dev libarchive-dev libicu-dev \
             libjpeg-dev libjpeg-turbo8-dev libpng-dev libtool \
             ninja-build patchelf pkg-config zlib1g-dev \
-            libdeflate0 libdrm2 libegl1 libgl1 libglvnd0 libglx0 \
-            libjbig0 libwayland-client0 libwayland-cursor0 \
-            libwayland-egl1 libwebp7 libxcb1
+            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
+              | tr '\n' ' ')
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -194,24 +209,45 @@ jobs:
       - name: Build MSI
         shell: powershell
         run: |
+          # The same idea as on the other platforms: the build output is kept
+          # in a file and the end of it is published as error annotations
+          # when the build fails. The annotations are read through the
+          # public check API, so the reason for the failure is visible
+          # without an account that can open the run log.
+          function Publish-BuildError([string]$Title, [string[]]$Lines) {
+            $shown = 0
+            foreach ($line in $Lines) {
+              if ($shown -ge 30) { break }
+              $clean = ($line -replace '%', '%25') -replace '::', ':'
+              $clean = $clean.TrimEnd("`r")
+              if ($clean.Trim().Length -eq 0) { continue }
+              Write-Output "::error title=$Title::$clean"
+              $shown++
+            }
+            if ($shown -eq 0) {
+              Write-Output "::error title=$Title::the build produced no output"
+            }
+          }
+
           $wix = "C:\wix314"
           if (Test-Path $wix) { $env:Path = "$wix;$env:Path" }
           if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
-            Write-Error "candle.exe is not on the PATH; the WiX Toolset is missing."
+            Publish-BuildError "The WiX Toolset is missing" @(
+              "candle.exe was not found on the PATH.",
+              "The toolset was unpacked to $wix."
+            )
             exit 1
           }
-          # The same idea as on the other platforms: the build output is kept
-          # in a file and the end of it is published as an error annotation
-          # when the build fails.
           $log = "$env:RUNNER_TEMP\msi-build.log"
           powershell -NoProfile -ExecutionPolicy Bypass `
             -File packaging/windows/build_msi.ps1 *>&1 |
             Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) {
-            $body = (Get-Content $log -Tail 60) -join "`n"
-            $body = $body.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
-            Write-Output "::error title=Building the MSI failed (exit $LASTEXITCODE)::$body"
-            exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { $code = 1 }
+          if ($code -ne 0) {
+            Publish-BuildError "Building the MSI failed (exit $code)" `
+              @(Get-Content $log -Tail 40)
+            exit $code
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -248,11 +284,17 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
+          # Wine needs the 32-bit loader as well as the 64-bit one. A prefix
+          # that only has the 64-bit loader has no syswow64 directory, and
+          # every Windows program in it fails with c0000135 because the
+          # 32-bit system libraries are missing.
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            wine wine64 wine64-tools \
+            wine wine64 wine64-tools wine32:i386 \
             libxml2-dev libgcab-dev \
             meson ninja-build valac \
-            gettext desktop-file-utils
+            gettext desktop-file-utils unzip curl
       - name: Install the msitools WiX compiler
         # wixl is a separate binary package from msitools on Debian and Ubuntu,
         # so it is installed alongside it. A job that installs only msitools

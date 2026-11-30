@@ -199,12 +199,12 @@ def fake_lipo(tmp_path, monkeypatch):
     if sys.platform == "win32":
         command = tmp_path / "lipo.bat"
         command.write_text(
-            f'@python "{implementation}" %*\n'
+            f'@"{sys.executable}" "{implementation}" %*\n'
         )
     else:
         command = tmp_path / "lipo"
         command.write_text(
-            f'#!/usr/bin/env python3\n'
+            f'#!{sys.executable}\n'
             f'import runpy, sys\n'
             f'sys.argv[0] = "{implementation}"\n'
             f'runpy.run_path("{implementation}", run_name="__main__")\n'

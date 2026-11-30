@@ -78,18 +78,41 @@ def is_elf(path: Path) -> bool:
         return False
 
 
-def read_needed(path: Path) -> list[str]:
-    """Return the ``DT_NEEDED`` entries of an ELF file."""
+def _objdump(path: Path) -> str:
+    """Return the output of ``objdump -p`` for an ELF file.
+
+    The tool is part of binutils and it is not installed everywhere. A
+    missing tool must not be mistaken for a file without dependencies: that
+    would make the self-containment check report an incomplete bundle as a
+    complete one. The failure is therefore raised instead of being hidden.
+    """
 
     try:
-        out = subprocess.run(
+        result = subprocess.run(
             ["objdump", "-p", str(path)],
             capture_output=True,
             text=True,
             check=False,
-        ).stdout
-    except OSError:
+        )
+    except OSError as error:
+        raise RuntimeError(
+            "objdump is required to read the dependencies of an ELF file; "
+            "install it with 'apt-get install binutils'"
+        ) from error
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"objdump could not read {path}: {result.stderr.strip()}"
+        )
+    return result.stdout
+
+
+def read_needed(path: Path) -> list[str]:
+    """Return the ``DT_NEEDED`` entries of an ELF file."""
+
+    if not is_elf(path):
+        # A file that is not an ELF file has no dynamic section at all.
         return []
+    out = _objdump(path)
     needed = []
     for line in out.splitlines():
         if "NEEDED" in line:
@@ -106,15 +129,9 @@ def read_runpath(path: Path) -> list[str]:
     that the check does not need the patcher to be installed.
     """
 
-    try:
-        out = subprocess.run(
-            ["objdump", "-p", str(path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
-    except OSError:
+    if not is_elf(path):
         return []
+    out = _objdump(path)
     for line in out.splitlines():
         match = re.match(r"\s*(?:RPATH|RUNPATH)\s+(.*)$", line)
         if match:
