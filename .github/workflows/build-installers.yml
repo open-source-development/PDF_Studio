@@ -374,28 +374,28 @@ jobs:
             packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          # The static build is the preferred one: the staged runtime then
-          # needs nothing but the operating system's own libraries and the
-          # installer stays small. It rebuilds libtiff and Leptonica from
-          # source, though, and that can fail on a runner image whose
-          # toolchain differs from what the script was written for. When it
-          # fails, the runtime is built against the Homebrew libraries
-          # instead and those libraries are bundled next to the executable,
-          # so the installer carries a working OCR runtime either way. The
-          # end of the failing build is published as an error annotation,
-          # which can be read without an account on the repository.
+          # The Homebrew build is the preferred one on macOS: it links against
+          # the libraries the runner image already has, and the bundling step
+          # then copies those libraries next to the executable, so the staged
+          # runtime is self-contained. The static build, which rebuilds
+          # libtiff and Leptonica from source, is the fallback: it needs
+          # static archives for every dependency, and Homebrew does not ship
+          # them, so it is the path that is most likely to fail. Either way
+          # the installer carries a working OCR runtime, and the end of a
+          # failing build is published as an error annotation that can be
+          # read without an account on the repository.
           if ! python packaging/ci/with_diagnostics.py \
+              "Building the Tesseract runtime against the Homebrew libraries" \
+              packaging/tesseract/build_tesseract.sh \
+              --source "$source" \
+              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"; then
+            echo "::warning::the Homebrew Tesseract build failed; building the static runtime instead"
+            python packaging/ci/with_diagnostics.py \
               "Building the static Tesseract runtime" \
               packaging/tesseract/build_tesseract.sh \
               --source "$source" \
               --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
-              --static; then
-            echo "::warning::the static Tesseract build failed; building against the Homebrew libraries instead"
-            python packaging/ci/with_diagnostics.py \
-              "Building the Tesseract runtime against the Homebrew libraries" \
-              packaging/tesseract/build_tesseract.sh \
-              --source "$source" \
-              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"
+              --static
           fi
       - name: Build DMG and PKG
         run: |
@@ -443,28 +443,28 @@ jobs:
             packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          # The static build is the preferred one: the staged runtime then
-          # needs nothing but the operating system's own libraries and the
-          # installer stays small. It rebuilds libtiff and Leptonica from
-          # source, though, and that can fail on a runner image whose
-          # toolchain differs from what the script was written for. When it
-          # fails, the runtime is built against the Homebrew libraries
-          # instead and those libraries are bundled next to the executable,
-          # so the installer carries a working OCR runtime either way. The
-          # end of the failing build is published as an error annotation,
-          # which can be read without an account on the repository.
+          # The Homebrew build is the preferred one on macOS: it links against
+          # the libraries the runner image already has, and the bundling step
+          # then copies those libraries next to the executable, so the staged
+          # runtime is self-contained. The static build, which rebuilds
+          # libtiff and Leptonica from source, is the fallback: it needs
+          # static archives for every dependency, and Homebrew does not ship
+          # them, so it is the path that is most likely to fail. Either way
+          # the installer carries a working OCR runtime, and the end of a
+          # failing build is published as an error annotation that can be
+          # read without an account on the repository.
           if ! python packaging/ci/with_diagnostics.py \
+              "Building the Tesseract runtime against the Homebrew libraries" \
+              packaging/tesseract/build_tesseract.sh \
+              --source "$source" \
+              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"; then
+            echo "::warning::the Homebrew Tesseract build failed; building the static runtime instead"
+            python packaging/ci/with_diagnostics.py \
               "Building the static Tesseract runtime" \
               packaging/tesseract/build_tesseract.sh \
               --source "$source" \
               --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
-              --static; then
-            echo "::warning::the static Tesseract build failed; building against the Homebrew libraries instead"
-            python packaging/ci/with_diagnostics.py \
-              "Building the Tesseract runtime against the Homebrew libraries" \
-              packaging/tesseract/build_tesseract.sh \
-              --source "$source" \
-              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"
+              --static
           fi
       - name: Build DMG and PKG
         run: |
