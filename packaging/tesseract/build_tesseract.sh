@@ -781,9 +781,19 @@ build_libpng() {
 
     # Leptonica asks for the library as "-lpng" when it cannot find it
     # through pkg-config, and the archive of libpng is called "libpng16.a".
-    # A copy under the short name keeps that lookup working, whichever way
+    # A link under the short name keeps that lookup working, whichever way
     # the configure script decides to find the library.
-    cp -f "$PREFIX/lib/libpng16.a" "$PREFIX/lib/libpng.a"
+    #
+    # libpng installs that short name itself: its install rule links every
+    # known file name to the one the library is really called, so "libpng.a"
+    # already points at "libpng16.a" when the install has run. Copying the
+    # archive onto that link would fail, because a copy of a file onto
+    # itself is refused with a message about the two files being identical.
+    if [[ -e "$PREFIX/lib/libpng.a" ]]; then
+        log "libpng.a is already in the prefix"
+    else
+        ln -sf libpng16.a "$PREFIX/lib/libpng.a"
+    fi
 
     log "libpng ${LIBPNG_VERSION} built"
 }

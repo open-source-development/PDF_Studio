@@ -1816,6 +1816,137 @@ def test_tesseract_script_passes_the_compiler_flags_as_separate_words():
         )
 
 
+def _shell_function(script_path: Path, name: str) -> str:
+    """Cut a single shell function out of a build script.
+
+    The build scripts are shell programs, so they cannot be imported. The
+    function under test is extracted as text and run on its own, with the
+    commands it calls replaced by stubs.
+    """
+    lines = script_path.read_text().splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if line.startswith(f"{name}() {{"):
+            start = index
+            break
+    assert start is not None, f"{name} is not defined in {script_path}"
+    for index in range(start + 1, len(lines)):
+        if lines[index] == "}":
+            return "\n".join(lines[start:index + 1])
+    raise AssertionError(f"{name} in {script_path} has no closing brace")
+
+
+def _run_libpng_build(
+    tmp_path: Path,
+    install_short_name: bool,
+) -> tuple[int, str, Path]:
+    """Run the extracted build_libpng function against a fake source tree.
+
+    Args:
+        tmp_path: pytest temporary directory.
+        install_short_name: if True, pre-create libpng.a -> libpng16.a link
+            (simulating libpng's own install rule). If False, leave the
+            short name absent so the build must create it.
+
+    Returns:
+        (returncode, stderr, short_library_path)
+    """
+    script_path = PACKAGING / "tesseract" / "build_tesseract.sh"
+    function = _shell_function(script_path, "build_libpng")
+
+    prefix = tmp_path / "prefix"
+    (prefix / "lib").mkdir(parents=True)
+    (prefix / "include").mkdir(parents=True)
+    archive = prefix / "lib" / "libpng16.a"
+    archive.write_bytes(b"!<arch>\n")
+
+    if install_short_name:
+        (prefix / "lib" / "libpng.a").symlink_to("libpng16.a")
+
+    build_root = tmp_path / "build"
+    source_dir = build_root / "libpng-1.6.44"
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # The download and the compile are not what this test is about: the
+    # tarball is replaced by a directory with a configure script that does
+    # nothing, and the build itself is skipped.
+    tar_stub = bin_dir / "tar"
+    tar_stub.write_text(
+        "#!/bin/sh\n"
+        'mkdir -p "$FAKE_SOURCE_DIR"\n'
+        'printf "#!/bin/sh\\nexit 0\\n" > "$FAKE_SOURCE_DIR/configure"\n'
+        'chmod +x "$FAKE_SOURCE_DIR/configure"\n'
+    )
+    tar_stub.chmod(0o755)
+    make_stub = bin_dir / "make"
+    make_stub.write_text("#!/bin/sh\nexit 0\n")
+    make_stub.chmod(0o755)
+
+    program = "\n".join(
+        [
+            "set -euo pipefail",
+            f'PREFIX="{prefix}"',
+            f'BUILD_ROOT="{build_root}"',
+            f'DOWNLOAD_DIR="{tmp_path / "downloads"}"',
+            'LIBPNG_VERSION="1.6.44"',
+            'LIBPNG_URL="https://example.com/libpng-1.6.44.tar.gz"',
+            'MACOSX_DEPLOYMENT_TARGET="10.15"',
+            'BUILD_JOBS="1"',
+            "download() { :; }",
+            "log() { :; }",
+            'fail() { echo "fail: $*" >&2; exit 1; }',
+            function,
+            "build_libpng",
+        ]
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["FAKE_SOURCE_DIR"] = str(source_dir)
+
+    result = subprocess.run(
+        ["bash", "-c", program],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    short = prefix / "lib" / "libpng.a"
+    return result.returncode, result.stderr, short
+
+
+def test_tesseract_libpng_build_keeps_the_short_library_name(tmp_path):
+    """The libpng build must not copy the archive onto its own short name.
+
+    libpng installs a link called "libpng.a" that points at its own
+    archive, because its install rule links every known file name to the
+    one the library is really called. A copy of the archive onto that link
+    is refused by the copy command, and the build stops with a message
+    about the two files being identical.
+
+    The macOS build compiles libpng from source and therefore hits this;
+    the Linux build uses the archive of the system and never sees it.
+    """
+    returncode, stderr, short = _run_libpng_build(tmp_path, install_short_name=True)
+    assert returncode == 0, stderr
+    assert short.exists(), "the short library name is missing"
+    archive = tmp_path / "prefix" / "lib" / "libpng16.a"
+    assert short.resolve() == archive.resolve(), (
+        "the short library name does not point at the archive"
+    )
+
+
+def test_tesseract_libpng_build_creates_the_short_library_name(tmp_path):
+    """When libpng does not install the short name itself, the build has to
+    provide it, because Leptonica asks for the library as "-lpng"."""
+    returncode, stderr, short = _run_libpng_build(tmp_path, install_short_name=False)
+    assert returncode == 0, stderr
+    assert short.exists(), "the short library name is missing"
+    archive = tmp_path / "prefix" / "lib" / "libpng16.a"
+    assert short.resolve() == archive.resolve(), (
+        "the short library name does not point at the archive"
+    )
+
+
 def _spec_function(name: str):
     """Load a single function out of the PyInstaller spec file.
 
