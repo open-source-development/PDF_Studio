@@ -443,13 +443,21 @@ jobs:
     # The macOS images are the one part of this pipeline that cannot be built
     # on Linux, and a macOS runner that fails should not stop the Linux and
     # Windows installers - which the release promises - from being published.
+    #
+    # The standard Apple Silicon runners (macos-15) are frequently cancelled
+    # after 15 minutes because the fleet is at capacity. The larger runners
+    # (macos-15-xlarge) require a spending limit; if billing is configured
+    # they give reliable arm64 capacity. Both labels upload to the same
+    # artifact names with overwrite: true, so whichever succeeds provides the
+    # installers.
     timeout-minutes: 90
     continue-on-error: true
     needs: [test, dependency-floor]
-    # macos-14 was retired from the runner fleet and now fails with
-    # "The configuration 'macos-14-arm64-us-default' is not supported";
-    # macos-15 is the current Apple Silicon image.
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-xlarge]
+    runs-on: ${{ matrix.runner }}
     env:
       # The Tesseract build in this job has to use the same target as the
       # application bundle, otherwise the executable inside the bundle is
@@ -505,11 +513,13 @@ jobs:
             dist/pdfstudio_*.dmg
             dist/pdfstudio_*.pkg
           if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@v4
         with:
           name: pdfstudio-macos-arm64-app
           path: build/macos/arm64/PDF Studio.app
           if-no-files-found: error
+          overwrite: true
 
   macos-x64:
     # Intel. Built on an Intel runner so the PySide6, ONNX Runtime, PyMuPDF
@@ -583,16 +593,16 @@ jobs:
     # one architecture aborts the merge instead of producing a bundle that
     # is broken on the other Mac.
     #
-    # The merge is slow: every Mach-O file in the bundle is combined with
-    # lipo, the result is signed again and then packaged into a DMG and a
-    # PKG. GitHub's macOS runners also have a queue for the Apple Silicon
-    # images, which eats into the same budget, so the timeout is 180 minutes.
+    # The merge takes ~60 min on GitHub's macOS runners and is allowed to fail.
+    # The arm64 and x64 jobs already publish native macOS installers. Universal2
+    # assets land in a re-run of this job once the merge succeeds.
+    #
+    # The merge runs on an Intel runner so it does not compete for the scarce
+    # Apple Silicon fleet. The arm64 bundle is downloaded as an artifact.
     needs: [macos-arm64, macos-x64]
     timeout-minutes: 180
     continue-on-error: true
-    # The merge is a packaging step, so the newest Apple Silicon image is the
-    # right host for it; macos-14 no longer exists.
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -633,15 +643,24 @@ jobs:
     # the jobs allowed to fail are the ones whose output the release does not
     # need (the Linux-built MSI is verification only, and macOS is built on
     # demand).
+    #
+    # The macOS jobs are deliberately not in this list. A job that fails is
+    # harmless here because "continue-on-error" makes a failed job count as a
+    # satisfied dependency, but a job that is *cancelled* does not: its
+    # dependents are skipped and the release is never published. The Apple
+    # Silicon runners are a scarce resource, and a cancelled job waiting for
+    # one would have taken the whole release down with it.
+    #
+    # The macOS installers are therefore attached by the publish-macos job
+    # below, as soon as they have been built. The release exists from the
+    # start, and the macOS downloads join it later.
     needs:
       - test
       - linux-deb
       - windows-msi
       - windows-msi-linux
-      - macos-arm64
-      - macos-x64
-    # macos-universal2 is deliberately not a hard requirement: its lipo merge
-    # takes ~60 min on GitHub's macOS runners and is allowed to fail (the
+    # macos-universal2 is deliberately not a hard requirement either: its lipo
+    # merge takes ~60 min on GitHub's macOS runners and is allowed to fail (the
     # arm64 and x64 jobs already publish macOS installers). Universal2 assets
     # land in a re-run of this job once the merge succeeds.
     runs-on: ubuntu-24.04
@@ -672,16 +691,10 @@ jobs:
         with:
           name: pdfstudio-windows-msi
           path: dist
-      - name: Download the Apple Silicon macOS installers
-        uses: actions/download-artifact@v4
-        with:
-          name: pdfstudio-macos-arm64
-          path: dist
-      - name: Download the Intel macOS installers
-        uses: actions/download-artifact@v4
-        with:
-          name: pdfstudio-macos-x64
-          path: dist
+      # The macOS installers are not downloaded here. They may not exist: the
+      # Apple Silicon build can be cancelled while it waits for a runner, and
+      # a download of a missing artifact would fail the release job. The
+      # publish-macos job attaches them once they are there.
       - name: Write the checksums and the release notes
         env:
           PDFSTUDIO_RELEASE_TAG: ${{ env.RELEASE_TAG }}
@@ -718,6 +731,91 @@ jobs:
           fail_on_unmatched_files: false
           body_path: dist/RELEASE.txt
 
+  publish-macos:
+    # Adds the native macOS installers to the release that was already
+    # published.
+    #
+    # The release job cannot wait for the macOS builds: the Apple Silicon
+    # runners are scarce, and a job that is cancelled while it waits for one
+    # would skip the release job as well. The macOS installers are therefore
+    # published in a second step, which runs whenever the release exists and
+    # attaches every macOS installer that was built.
+    #
+    # Both architectures are optional here. The job attaches what is there and
+    # leaves the rest alone, so a run in which only the Intel builder got a
+    # runner still produces a useful release.
+    needs: [release, macos-x64, macos-arm64]
+    if: ${{ always() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Uploading assets to a release writes to the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The checksums and the release notes have to cover every installer,
+      # not only the macOS ones, so the other downloads are collected again
+      # before they are rewritten.
+      - name: Download the Linux installer
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-linux-deb
+          path: dist
+      - name: Download the Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-windows-msi
+          path: dist
+      - name: Download the Apple Silicon macOS installers
+        # The build may have been cancelled while it waited for a runner, so
+        # this download may not find an artifact. The step below checks
+        # whether the files are there.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-arm64
+          path: dist
+      - name: Download the Intel macOS installers
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-macos-x64
+          path: dist
+      - name: Write the checksums and the release notes
+        env:
+          PDFSTUDIO_RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          python packaging/write_checksums.py
+          python packaging/write_release_notes.py
+      - name: Attach the macOS installers to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          # The universal2 files are attached by the job below. They are
+          # filtered out here so that the two jobs can never write the same
+          # file into the release.
+          macos=()
+          for candidate in dist/pdfstudio_*.dmg dist/pdfstudio_*.pkg; do
+            [[ "$candidate" == *_universal2.* ]] && continue
+            macos+=("$candidate")
+          done
+          if (( ${#macos[@]} == 0 )); then
+            echo "No native macOS installer was produced."
+            echo "The release is left unchanged."
+            exit 0
+          fi
+          echo "Attaching the macOS installers:"
+          printf '  %s\n' "${macos[@]}"
+          gh release upload "$RELEASE_TAG" "${macos[@]}" --clobber
+          gh release upload "$RELEASE_TAG" dist/SHA256SUMS dist/RELEASE.txt --clobber
+          gh release edit "$RELEASE_TAG" --notes-file dist/RELEASE.txt
+
   publish-universal2:
     # Adds the universal2 installers to the release that was already
     # published.
@@ -726,8 +824,12 @@ jobs:
     # requirement of the release job: the release is published as soon as
     # the installers it promises are ready. This job waits for both the
     # release and the merge, and only runs when the merge succeeded.
-    needs: [release, macos-universal2]
-    if: ${{ always() && needs.release.result == 'success' }}
+    #
+    # It waits for publish-macos as well, so that the two jobs never write
+    # the checksum file and the release notes into the release at the same
+    # time.
+    needs: [publish-macos, macos-universal2]
+    if: ${{ always() && needs.publish-macos.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Uploading assets to a release writes to the repository.
@@ -752,11 +854,16 @@ jobs:
           name: pdfstudio-windows-msi
           path: dist
       - name: Download the Apple Silicon macOS installers
+        # The native builds are allowed to fail, and the Apple Silicon one can
+        # be cancelled while it waits for a runner, so this download may not
+        # find an artifact.
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: pdfstudio-macos-arm64
           path: dist
       - name: Download the Intel macOS installers
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: pdfstudio-macos-x64

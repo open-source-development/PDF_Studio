@@ -2078,6 +2078,136 @@ def test_macos_deployment_check_is_a_function():
     assert text.count("check_macos_deployment_target") >= 2
 
 
+def test_release_does_not_wait_for_the_macos_builds():
+    """The release must not depend on the macOS builds.
+
+    A job that *fails* is harmless as a dependency, because
+    "continue-on-error" makes it count as satisfied. A job that is
+    *cancelled* is not: GitHub skips the dependents of a cancelled job.
+    The Apple Silicon runners are so scarce that the arm64 job is
+    regularly cancelled while it waits for one, and the release was
+    never published because of it.
+    """
+    jobs = _workflow()["jobs"]
+    release = jobs["release"]
+
+    needs = release.get("needs") or []
+    assert isinstance(needs, list), "the needs of the release job must be a list"
+    for macos_job in ("macos-arm64", "macos-x64", "macos-universal2"):
+        assert macos_job not in needs, (
+            f"the release job must not wait for {macos_job}: a cancelled "
+            "macOS job would skip the release"
+        )
+
+    # The jobs that produce the Linux and Windows downloads are still hard
+    # requirements.
+    for required in ("test", "linux-deb", "windows-msi"):
+        assert required in needs, f"the release job must wait for {required}"
+
+
+def test_the_macos_installers_are_published_by_a_separate_job():
+    """The macOS installers are attached to the release by a job of their
+    own, which runs whenever the release exists.
+
+    The job has to survive a macOS build that never ran, so its downloads
+    of the macOS artifacts may not fail the job.
+    """
+    jobs = _workflow()["jobs"]
+    assert "publish-macos" in jobs, (
+        "the macOS installers need a job of their own, otherwise they are "
+        "never attached to the release"
+    )
+    job = jobs["publish-macos"]
+
+    # It has to run even when the macOS builds were cancelled.
+    condition = job.get("if", "")
+    assert "always()" in condition, (
+        "the job must run even when the macOS builds were cancelled"
+    )
+    assert "needs.release.result == 'success'" in condition, (
+        "the job must only run once the release itself exists"
+    )
+
+    needs = job.get("needs") or []
+    for macos_job in ("macos-arm64", "macos-x64"):
+        assert macos_job in needs, (
+            f"publish-macos must know about {macos_job} so that it can "
+            "wait for the build"
+        )
+
+    # A download of an artifact that was never uploaded must not fail the
+    # job: the Apple Silicon build may have been cancelled before it
+    # produced anything.
+    for step in job["steps"]:
+        if str(step.get("uses", "")).startswith("actions/download-artifact"):
+            name = step.get("with", {}).get("name", "")
+            if "macos" in name:
+                assert step.get("continue-on-error") is True, (
+                    f"the download of {name} may fail: the build that "
+                    "produces it can be cancelled"
+                )
+
+
+def test_the_macos_publisher_ignores_an_empty_result():
+    """The publisher must not fail when no macOS installer was produced.
+
+    The Apple Silicon build can be cancelled while it waits for a runner.
+    The release is still worth publishing, and the job must say so
+    instead of failing.
+    """
+    jobs = _workflow()["jobs"]
+    script = ""
+    for step in jobs["publish-macos"]["steps"]:
+        script += step.get("run", "")
+
+    assert "No native macOS installer was produced." in script
+    # The script has to leave the release alone in that case.
+    assert "exit 0" in script
+
+
+def test_the_apple_silicon_build_has_a_fallback_runner():
+    """The Apple Silicon build must have a second runner to try.
+
+    The standard Apple Silicon runners are cancelled after fifteen minutes
+    when the fleet is at capacity, and a cancelled job produces nothing.
+    The larger runners are Apple Silicon as well, but they need a spending
+    limit, so they are the fallback for an account that has one.
+    """
+    job = _workflow()["jobs"]["macos-arm64"]
+
+    runners = job["strategy"]["matrix"]["runner"]
+    assert "macos-15" in runners
+    assert "macos-15-xlarge" in runners
+
+    # Both runners upload to the same artifact names, so whichever one gets
+    # a machine provides the installers for the release.
+    uploads = [
+        step for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact")
+    ]
+    assert uploads, "the job has to upload its artifacts"
+    for upload in uploads:
+        assert upload["with"].get("overwrite") is True, (
+            f"the upload of {upload['with'].get('name')} has to overwrite the "
+            "artifact of the other runner"
+        )
+
+    # A failing runner must not stop the other one.
+    assert job.get("continue-on-error") is True
+    assert job["strategy"].get("fail-fast") is False
+
+
+def test_the_universal2_merge_does_not_wait_for_an_apple_silicon_runner():
+    """The universal2 merge runs on an Intel runner.
+
+    The merge only combines the two bundles that were built elsewhere, so
+    it does not need an Apple Silicon machine. Putting it on one would make
+    it compete for the same scarce runners as the Apple Silicon build.
+    """
+    job = _workflow()["jobs"]["macos-universal2"]
+    assert job["runs-on"] == "macos-15-intel"
+
+
 def _spec_function(name: str):
     """Load a single function out of the PyInstaller spec file.
 
