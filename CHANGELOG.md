@@ -9,7 +9,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Nothing yet.
 
-## [0.1.1] — 2026-12-02
+## [0.1.1] — 2026-12-03
 
 A packaging release. The application code is unchanged; what changed is the
 bundle: the minimum operating system each installer actually needs, and the
@@ -22,13 +22,25 @@ checks that keep it that way.
   refused to start on Big Sur through Sonoma even though its installer claimed
   macOS 11.0. The Apple Silicon bundle now runs on macOS 11.0 (Big Sur) and
   the Intel bundle on macOS 10.15 (Catalina), which is what the download
-  table has always promised. The cause was the dependency set: the wheels
-  that were resolved for the bundle carried slices that target a newer macOS
-  than the bundle's own deployment target. Each architecture now has its own
-  pinned dependency set — PySide6-Essentials 6.4.3 for Intel and 6.7.3 for
-  Apple Silicon, with PyMuPDF, OpenCV, ONNX Runtime and NumPy pinned to
-  matching versions — and every Mach-O file in the bundle is checked against
-  the floor for its architecture before the installer is written.
+  table has always promised. There were two causes. The dependency set: the
+  wheels that were resolved for the bundle carried slices that target a newer
+  macOS than the bundle's own deployment target — each architecture now has
+  its own pinned dependency set, PySide6-Essentials 6.4.3 for Intel and 6.7.3
+  for Apple Silicon, with PyMuPDF, OpenCV, ONNX Runtime and NumPy pinned to
+  matching versions. And the bundled Tesseract runtime: it was staged from
+  Homebrew, and Homebrew builds its formulas for the current macOS release,
+  so the staged `libzstd` alone required macOS 15. The runtime is now
+  compiled from source, statically, with the deployment target of the
+  bundle — zlib and libpng included — and no Homebrew library is linked into
+  the installer at all. Every Mach-O file in the bundle is checked against
+  the floor for its architecture before the installer is written, and the
+  staged Tesseract is checked the same way before it even reaches the
+  bundle.
+- **The Linux installer is built again.** The build job runs inside an
+  `ubuntu:22.04` container, and that image ships no Python at all, so the
+  job failed before it could build anything. The interpreter now comes from
+  the deadsnakes PPA through a script that the CI job and the container
+  image share, so the two cannot drift apart.
 - **Each macOS bundle contains only its own architecture.** The wheels that
   ship universal2 binaries are now thinned to the architecture being built,
   so the Intel installer carries no Apple Silicon code and the Apple Silicon

@@ -452,7 +452,7 @@ combines them with `lipo`.
 
 - Python 3.11 or newer for the target architecture
 - Xcode command-line tools (`codesign`, `hdiutil`, `pkgbuild`, `productbuild`)
-- Homebrew and a C/C++ toolchain for the bundled Tesseract build
+- Homebrew for build tools only (`autoconf`, `automake`, `libtool`, `pkg-config`). The bundled Tesseract runtime is built from source, statically, with the deployment target of the bundle — no Homebrew library is linked into the installer.
 
 ```bash
 cd "/path/to/pdf studio"
@@ -612,7 +612,7 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | --- | --- | --- |
 | `test` | `ubuntu-24.04` | licence headers, static checks and the test suite |
 | `dependency-floor` | `ubuntu-24.04` | the macOS dependency floor check (no artifact) |
-| `linux-deb` | `ubuntu-24.04` | `pdfstudio_0.1.1_amd64.deb`, the portable archives |
+| `linux-deb` | `ubuntu-24.04` (container `ubuntu:22.04`) | `pdfstudio_0.1.1_amd64.deb`, the portable archives |
 | `windows-msi` | `windows-2022` | `pdfstudio_0.1.1_x64.msi` |
 | `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.1_x64.msi` (check, not published) |
 | `macos-arm64` | `macos-15` | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` |
@@ -620,6 +620,16 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | `macos-universal2` | `macos-15` | `pdfstudio_0.1.1_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
 | `publish-universal2` | `ubuntu-24.04` | the universal2 installers, added to the published release |
+
+The `linux-deb` job runs inside an `ubuntu:22.04` container, because the
+bundle has to be frozen against glibc 2.35 to start on Ubuntu 22.04 as well
+as on 24.04. That image ships no Python at all — not even a `python3` — and
+`actions/setup-python` cannot supply one, because it installs the
+interpreter into the tool cache of the runner host, which the container
+cannot see. The job therefore installs Python 3.12 from the deadsnakes PPA
+with `packaging/ci/bootstrap_python.sh`, which publishes it as both `python`
+and `python3`. The same script is used by `packaging/linux/Dockerfile.build`,
+so the container image and the CI job cannot drift apart.
 
 The `dependency-floor` job runs before the two macOS build jobs and needs no
 macOS runner. It resolves the wheel closure each macOS architecture would
@@ -633,6 +643,14 @@ bundle's own deployment target. The pins it checks live in
 `packaging/macos/dependency_floor.py`, and the same file supplies the
 requirements that `packaging/macos/build_macos.sh` installs, so the check and
 the build cannot disagree about what is in the bundle.
+
+The dependency set was not the only reason for that failure. The bundled
+Tesseract runtime was staged from Homebrew, and Homebrew builds its formulas
+for the current macOS release, so the staged `libzstd` required macOS 15 on
+its own. The macOS jobs therefore build the runtime from source, statically,
+with the deployment target of the bundle, and `packaging/tesseract/build_tesseract.sh`
+checks every Mach-O file of the stage against that deployment target before
+the stage is allowed to travel into the bundle.
 
 The `release` job needs every other job except `macos-universal2`, and only
 three of them gate it: `test`, `linux-deb` and `windows-msi`, which are the

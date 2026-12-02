@@ -136,16 +136,40 @@ installed and the script must not invoke the package manager.
 
 ### macOS
 
-The script installs the native build dependencies with Homebrew, builds with
-CMake (falling back to autotools), and adjusts the staged dylib load paths so
-the runtime does not depend on Homebrew being installed on the user's Mac.
+The published installers use the static build on macOS as well. Homebrew
+builds its formulas for the current macOS release, so a Homebrew library
+linked into the bundle raises the minimum system version of the whole
+installer with it — that is how the 0.1.0 Apple Silicon bundle ended up
+requiring macOS 15. The static build therefore compiles every dependency
+from source, with the deployment target of the bundle:
 
 ```bash
 chmod +x packaging/tesseract/build_tesseract.sh
 ./packaging/tesseract/build_tesseract.sh \
   --source "$PWD/tesseract-ocr-tesseract-5.5.1" \
-  --output "$PWD/packaging/tesseract/stage"
+  --output "$PWD/packaging/tesseract/stage" \
+  --static
 ```
+
+Only the build tools come from Homebrew (`autoconf`, `automake`, `libtool`
+and `pkg-config`); the compiler, CMake and make are part of the runner
+image. zlib and libpng are built from source as well, because macOS has no
+static archive of them outside the SDK and a Homebrew archive would be
+built for the current release. The deployment target of the bundle is
+taken from `PDFSTUDIO_MACOS_DEPLOYMENT_TARGET` (10.15 for Intel, 11.0 for
+Apple Silicon).
+
+The staged runtime is checked before it travels into the bundle: every
+Mach-O file of the stage has to link against nothing but the libraries of
+the operating system, and its deployment target must not be newer than the
+one the bundle claims to support. A build that breaks either rule stops
+with an error instead of producing an installer that cannot start on the
+systems it promises.
+
+Without `--static`, the script installs the native build dependencies with
+Homebrew, builds with CMake, and adjusts the staged dylib load paths so the
+runtime does not depend on Homebrew being installed on the user's Mac. That
+path is kept for development; it is not used for the published installers.
 
 ### Windows
 
