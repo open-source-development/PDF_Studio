@@ -394,6 +394,34 @@ jobs:
             dist/pdfstudio_*_x64.msi
           if-no-files-found: error
 
+  dependency-floor:
+    # Before any macOS wheel is downloaded on a macOS runner, verify on Linux
+    # that the pinned dependencies keep every architecture slice inside the
+    # deployment-target floor. This is the pre-flight check for the v0.1.0
+    # regression: the published arm64 bundle shipped 100 Mach-O files that
+    # required macOS 15 although the bundle claimed macOS 11.0.
+    #
+    # It runs on Linux (no macOS runner needed) and therefore cannot itself
+    # catch a slice built by a macOS-specific build, but it catches the
+    # dependency-resolution regression at its source: if pip would download a
+    # wheel whose slice targets a macOS newer than the floor, the macOS builds
+    # never start.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the macOS dependency floor for x86_64 (minimum macOS 10.15)
+        run: |
+          python packaging/macos/check_dependency_floor.py \
+            --arch x86_64 --output /tmp/macos-floor-check/x86_64
+      - name: Check the macOS dependency floor for arm64 (minimum macOS 11.0)
+        run: |
+          python packaging/macos/check_dependency_floor.py \
+            --arch arm64 --output /tmp/macos-floor-check/arm64
+
   macos-arm64:
     # Apple Silicon. The bundle is built natively so every wheel is the
     # arm64 one and no translation layer is involved.
@@ -403,6 +431,7 @@ jobs:
     # Windows installers - which the release promises - from being published.
     timeout-minutes: 90
     continue-on-error: true
+    needs: [test, dependency-floor]
     # macos-14 was retired from the runner fleet and now fails with
     # "The configuration 'macos-14-arm64-us-default' is not supported";
     # macos-15 is the current Apple Silicon image.
@@ -480,6 +509,7 @@ jobs:
     # and OpenCV wheels are the x86_64 ones.
     timeout-minutes: 90
     continue-on-error: true
+    needs: [test, dependency-floor]
     # macos-13 is gone from the fleet; macos-15-intel is the Intel image that
     # replaced it.
     runs-on: macos-15-intel

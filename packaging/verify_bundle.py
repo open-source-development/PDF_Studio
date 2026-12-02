@@ -47,7 +47,6 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import importlib.util
-import json
 import os
 import plistlib
 import re
@@ -628,7 +627,11 @@ def _check_architecture(root: Path, expected: str) -> Check:
     )
 
 
-def _check_macos_deployment_target(root: Path) -> Check:
+def _check_macos_deployment_target(
+    root: Path,
+    expect_arch: str | None = None,
+    floors: dict[str, tuple[int, int]] | None = None,
+) -> Check:
     """Check that the bundle's deployment targets match the declared minimum.
 
     Every Mach-O file in a macOS bundle carries a deployment target (the
@@ -637,6 +640,15 @@ def _check_macos_deployment_target(root: Path) -> Check:
     on. This must not exceed the LSMinimumSystemVersion declared in
     Info.plist, otherwise the app will fail to launch on systems the
     installer claims to support.
+
+    When the bundle is built for one architecture, only that architecture's
+    slices are considered. A universal binary can carry an x86_64 slice that
+    runs on macOS 10.14 next to an arm64 slice that needs macOS 11.0, and
+    the arm64 slice is irrelevant on an Intel Mac.
+
+    For a universal2 bundle (expect_arch="universal2"), both x86_64 and
+    arm64 slices are checked against their respective floors (x86_64=10.15,
+    arm64=11.0 by default, or overridden by the *floors* mapping).
 
     The check is skipped on non-macOS platforms or when the Mach-O helper
     is unavailable.
@@ -648,23 +660,47 @@ def _check_macos_deployment_target(root: Path) -> Check:
             detail=f"not checked on {sys.platform}",
         )
 
-    return _compute_macos_deployment_target(root, _macho)
+    return _compute_macos_deployment_target(root, _macho, expect_arch, floors)
 
 
-def _compute_macos_deployment_target(root: Path, macho_module) -> Check:
+def _compute_macos_deployment_target(
+    root: Path,
+    macho_module,
+    expect_arch: str | None = None,
+    floors: dict[str, tuple[int, int]] | None = None,
+) -> Check:
     """The body of the macOS deployment target check.
 
     It takes the Mach-O helper as an argument so it can be exercised on
     any platform: the check itself only runs on a macOS build machine,
     but the logic it implements is the same everywhere.
+
+    When expect_arch is None (legacy): compare global max required against
+    LSMinimumSystemVersion from Info.plist.
+    When expect_arch is set: compare per-arch max against per-arch floors.
     """
 
-    # Find the maximum deployment target across all Mach-O files
-    max_major = 0
-    max_minor = 0
-    max_patch = 0
-    max_file: Path | None = None
-    inspected = 0
+    # Default floors per architecture (from dependency_floor.py).
+    # Only used when expect_arch is specified.
+    if floors is None:
+        floors = {
+            "x86_64": (10, 15),
+            "arm64": (11, 0),
+        }
+
+    # Determine which architectures to check.
+    if expect_arch == "universal2":
+        check_archs = list(floors.keys())
+    elif expect_arch:
+        check_archs = [expect_arch]
+    else:
+        # No architecture specified: check all slices found (legacy behaviour).
+        check_archs = None
+
+    # Find the maximum deployment target per architecture.
+    per_arch_max: dict[str, tuple[int, int, int]] = {}
+    per_arch_file: dict[str, Path] = {}
+    wrong_architecture: list[str] = []
 
     for current, directories, files in os.walk(root):
         directories.sort()
@@ -672,24 +708,48 @@ def _compute_macos_deployment_target(root: Path, macho_module) -> Check:
             absolute = Path(current) / name
             if absolute.is_symlink():
                 continue
-            dep = macho_module.deployment_target(absolute)
-            if dep is not None:
-                major, minor, patch = dep
-                if (major, minor, patch) > (max_major, max_minor, max_patch):
-                    max_major, max_minor, max_patch = major, minor, patch
-                    max_file = absolute
-                inspected += 1
 
-    if max_file is None:
+            if check_archs is not None:
+                for arch in check_archs:
+                    if hasattr(macho_module, "deployment_target_for_arch"):
+                        dep = macho_module.deployment_target_for_arch(absolute, arch)
+                        if dep is None and macho_module.slice_deployment_targets(absolute):
+                            # The file has Mach-O slices, but none for this arch.
+                            wrong_architecture.append(
+                                f"{absolute.relative_to(root)}: no {arch} slice"
+                            )
+                            continue
+                        if dep is not None:
+                            prev = per_arch_max.get(arch)
+                            if prev is None or dep > prev:
+                                per_arch_max[arch] = dep
+                                per_arch_file[arch] = absolute
+            else:
+                dep = macho_module.deployment_target(absolute)
+                if dep is not None:
+                    arch = "native"
+                    prev = per_arch_max.get(arch)
+                    if prev is None or dep > prev:
+                        per_arch_max[arch] = dep
+                        per_arch_file[arch] = absolute
+
+    if not per_arch_max:
+        if wrong_architecture:
+            return Check(
+                name="macOS deployment target",
+                passed=False,
+                detail=f"no Mach-O files for the requested architecture(s); {len(wrong_architecture)} file(s) missing slices",
+                examples=wrong_architecture[:5],
+            )
         return Check(
             name="macOS deployment target",
             passed=True,
             detail="no Mach-O files with deployment target found",
         )
 
-    # Read LSMinimumSystemVersion from Info.plist
+    # Read LSMinimumSystemVersion from Info.plist for the global declared minimum.
     plist_path = root / "Contents" / "Info.plist"
-    declared_major = 11  # Default from pdfstudio.spec
+    declared_major = 11
     declared_minor = 0
     if plist_path.is_file():
         try:
@@ -702,16 +762,49 @@ def _compute_macos_deployment_target(root: Path, macho_module) -> Check:
         except (OSError, plistlib.InvalidFileException, ValueError, IndexError):
             pass
 
-    required_str = f"{max_major}.{max_minor}"
-    declared_str = f"{declared_major}.{declared_minor}"
-    passed = (max_major, max_minor) <= (declared_major, declared_minor)
+    all_passed = True
+    details: list[str] = []
+    examples: list[str] = []
 
-    detail = f"max required {required_str} (in {max_file.relative_to(root)}), declared {declared_str}"
+    # Legacy path (expect_arch is None): compare against declared minimum.
+    if check_archs is None:
+        for arch in sorted(per_arch_max):
+            max_major, max_minor, max_patch = per_arch_max[arch]
+            max_file = per_arch_file[arch]
+            passed = (max_major, max_minor) <= (declared_major, declared_minor)
+            all_passed = all_passed and passed
+            required_str = f"{max_major}.{max_minor}"
+            declared_str = f"{declared_major}.{declared_minor}"
+            details.append(
+                f"{arch}: max required {required_str} (in {max_file.relative_to(root)}), "
+                f"declared {declared_str}"
+            )
+            examples.append(f"declared {declared_str}, required {required_str}")
+    else:
+        # Per-arch path: compare against floors.
+        for arch in sorted(per_arch_max):
+            max_major, max_minor, max_patch = per_arch_max[arch]
+            max_file = per_arch_file[arch]
+            floor = floors.get(arch, (11, 0))
+            passed = (max_major, max_minor) <= floor
+            all_passed = all_passed and passed
+            required_str = f"{max_major}.{max_minor}"
+            floor_str = f"{floor[0]}.{floor[1]}"
+            declared_str = f"{declared_major}.{declared_minor}"
+            details.append(
+                f"{arch}: max required {required_str} (in {max_file.relative_to(root)}), "
+                f"floor {floor_str}, declared {declared_str}"
+            )
+            examples.append(f"{arch}: required {required_str}, floor {floor_str}")
+
+    if wrong_architecture:
+        examples.append(f"{len(wrong_architecture)} file(s) missing required slices")
+
     return Check(
         name="macOS deployment target",
-        passed=passed,
-        detail=detail,
-        examples=[f"declared: {declared_str}", f"required: {required_str}"],
+        passed=all_passed,
+        detail="; ".join(details),
+        examples=examples,
     )
 
 
@@ -744,6 +837,7 @@ def verify(
     smoke_test: bool = False,
     expect_arch: str | None = None,
     require_tesseract: bool = False,
+    floors: dict[str, tuple[int, int]] | None = None,
 ) -> tuple[list[Check], Path | None]:
     """Run every check against the bundle at *root*."""
 
@@ -790,7 +884,7 @@ def verify(
     if expect_arch:
         checks.append(_check_architecture(root, expect_arch))
 
-    checks.append(_check_macos_deployment_target(root))
+    checks.append(_check_macos_deployment_target(root, expect_arch, floors))
 
     executable = _find_executable(root)
     if executable is None:
@@ -833,7 +927,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--expect-arch",
         choices=("x86_64", "arm64", "universal2"),
-        help="also check that the bundle carries this CPU architecture",
+        help="also check that the bundle carries this CPU architecture; "
+             "'universal2' checks both x86_64 (floor 10.15) and arm64 (floor 11.0)",
+    )
+    parser.add_argument(
+        "--floors",
+        type=str,
+        help="JSON mapping of architecture to floor (major.minor), "
+             "e.g. '{\"x86_64\": \"10.15\", \"arm64\": \"11.0\"}'",
     )
     parser.add_argument(
         "--require-tesseract",
@@ -843,12 +944,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="emit the report as JSON")
     args = parser.parse_args(argv)
 
+    floors: dict[str, tuple[int, int]] | None = None
+    if args.floors:
+        import json
+        raw = json.loads(args.floors)
+        floors = {k: tuple(map(int, v.split("."))) for k, v in raw.items()}
+
     try:
         checks, _ = verify(
             args.bundle,
             smoke_test=args.smoke_test,
             expect_arch=args.expect_arch,
             require_tesseract=args.require_tesseract,
+            floors=floors,
         )
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)

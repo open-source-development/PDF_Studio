@@ -338,3 +338,103 @@ def describe_deployment_target(path: Path) -> str:
     if release:
         return f"{text} ({release})"
     return text
+
+
+# The CPU type codes from <mach/machine.h>. They identify which slice of a
+# fat binary a deployment target belongs to.
+_CPU_TYPE_X86_64 = 0x01000007
+_CPU_TYPE_ARM64 = 0x0100000C
+
+
+def _cpu_type_name(cpu_type: int) -> str:
+    """Return the short name of a CPU type."""
+
+    if cpu_type == _CPU_TYPE_X86_64:
+        return "x86_64"
+    if cpu_type == _CPU_TYPE_ARM64:
+        return "arm64"
+    return f"cpu{cpu_type}"
+
+
+def slice_deployment_targets(path: Path) -> dict[str, tuple[int, int, int]]:
+    """Return the deployment target of every architecture slice of a file.
+
+    A universal binary carries one slice per architecture, and the slices do
+    not have to agree: PySide6 6.4.3 ships an x86_64 slice that runs on
+    macOS 10.14 and an arm64 slice that needs macOS 11.0, because no Apple
+    Silicon Mac ever ran an older system.
+
+    The result maps the architecture name to the highest deployment target
+    among that architecture's slices. Thin binaries report the single
+    architecture they contain.
+    """
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {}
+
+    if len(data) < 8:
+        return {}
+
+    little_magic = struct.unpack_from("<I", data, 0)[0]
+    if little_magic in (_MH_MAGIC, _MH_MAGIC_64):
+        cpu_type = struct.unpack_from("<i", data, 4)[0]
+        versions = _read_slice_versions(data)
+        macos = [entry for entry in versions if entry[3] in ("macOS", "1")]
+        if not macos:
+            return {}
+        name = _cpu_type_name(cpu_type & 0xFFFFFFFF)
+        return {name: max((e[0], e[1], e[2]) for e in macos)}
+
+    big_magic = struct.unpack_from(">I", data, 0)[0]
+    if big_magic not in (_FAT_MAGIC, _FAT_MAGIC_64):
+        return {}
+
+    try:
+        count = struct.unpack_from(">I", data, 4)[0]
+    except struct.error:
+        return {}
+
+    entry_size = 32 if big_magic == _FAT_MAGIC_64 else 20
+    result: dict[str, tuple[int, int, int]] = {}
+    for index in range(count):
+        offset = 8 + index * entry_size
+        if offset + entry_size > len(data):
+            break
+        if entry_size == 32:
+            cpu_type = struct.unpack_from(">i", data, offset)[0]
+        else:
+            cpu_type = struct.unpack_from(">i", data, offset)[0]
+        slice_offset = struct.unpack_from(
+            ">I" if entry_size == 20 else ">Q", data, offset + (8 if entry_size == 20 else 16)
+        )[0]
+        if slice_offset + 4 > len(data):
+            continue
+        versions = _read_slice_versions(data[slice_offset:])
+        macos = [entry for entry in versions if entry[3] in ("macOS", "1")]
+        if not macos:
+            continue
+        name = _cpu_type_name(cpu_type & 0xFFFFFFFF)
+        target = max((e[0], e[1], e[2]) for e in macos)
+        previous = result.get(name)
+        if previous is None or target > previous:
+            result[name] = target
+    return result
+
+
+def deployment_target_for_arch(path: Path, arch: str) -> tuple[int, int, int] | None:
+    """Return the deployment target of one architecture slice of a file.
+
+    ``arch`` is ``x86_64`` or ``arm64``. A file that has no slice for that
+    architecture returns ``None``: the bundle cannot run on it at all, which
+    is a different problem from a deployment target that is too new.
+    """
+
+    targets = slice_deployment_targets(path)
+    if not targets:
+        # A file that carries no load command at all is treated as compatible
+        # with every architecture, so that the caller does not have to know
+        # which files are Mach-O binaries.
+        return None
+    return targets.get(arch)

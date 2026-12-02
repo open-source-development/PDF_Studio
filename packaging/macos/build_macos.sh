@@ -199,6 +199,8 @@ run_for() {
 # architecture. A universal2 interpreter is usable for both.
 find_python_for() {
     local arch="$1"
+    local want_version
+    want_version="$(python_version_for_arch "$arch")" || want_version=""
     local candidates=(
         "$PYTHON_OVERRIDE"
         python3
@@ -209,16 +211,23 @@ find_python_for() {
         /opt/homebrew/bin/python3
         /usr/bin/python3
     )
-    local candidate resolved machine
+    local candidate resolved machine version
     for candidate in "${candidates[@]}"; do
         [[ -n "$candidate" ]] || continue
         resolved="$(command -v "$candidate" 2>/dev/null || true)"
         [[ -n "$resolved" ]] || continue
         machine="$(run_for "$arch" "$resolved" -c 'import platform;print(platform.machine())' 2>/dev/null || true)"
-        if [[ "$machine" == "$arch" ]]; then
-            printf '%s' "$resolved"
-            return 0
+        [[ "$machine" == "$arch" ]] || continue
+        # Enforce the architecture's floor Python version: PySide6 6.4.3 (the
+        # x86_64 floor) requires Python <3.12, so an Intel bundle cannot be
+        # built with 3.12 or newer. When the floor module cannot be imported,
+        # fall back to accepting any suitably new Python.
+        if [[ -n "$want_version" ]]; then
+            version="$(run_for "$arch" "$resolved" -c 'import sys;print(sys.version_info[:2])' 2>/dev/null || true)"
+            [[ "$version" == "($want_version,)" ]] || continue
         fi
+        printf '%s' "$resolved"
+        return 0
     done
     return 1
 }
@@ -294,7 +303,18 @@ install_build_dependencies() {
 
     log "Installing the build dependencies for $arch"
     run_for "$arch" "$venv/bin/python" -m pip install --upgrade pip setuptools wheel
-    run_for "$arch" "$venv/bin/python" -m pip install -e ".[dev]" pyinstaller
+    # The dependency floor keeps every wheel's deployment target inside the
+    # minimum macOS version the bundle claims to support (see
+    # packaging/macos/dependency_floor.py). The same requirements generator is
+    # verified by packaging/macos/check_dependency_floor.py on Linux in CI,
+    # so the floor is checked before the macOS build jobs ever run.
+    local requirements_file="$BUILD_ROOT/requirements-$arch.txt"
+    python "$PACKAGING/macos/get_macos_requirements.py" "$arch" > "$requirements_file"
+    # The project itself is installed with --no-deps: its runtime dependencies
+    # are exactly the resolved floor requirements above, so nothing else may
+    # be pulled in and lift a wheel's deployment target above the floor.
+    run_for "$arch" "$venv/bin/python" -m pip install -r "$requirements_file" pyinstaller
+    run_for "$arch" "$venv/bin/python" -m pip install --no-deps -e ".[dev]"
 }
 
 build_tesseract_for() {
@@ -431,9 +451,65 @@ from python.org works) and make sure Rosetta 2 is installed:
     rm -rf "$app_dir/pdfstudio" "$ROOT/dist/pdfstudio"
 
     stage_bundle_extras "$app" "$(tesseract_stage_for "$arch")"
+    thin_bundle_to_arch "$app" "$arch"
     sign_app "$app"
 
     BUILT_APP_PATH="$app"
+}
+
+# --- architecture thinning --------------------------------------------------
+
+thin_bundle_to_arch() {
+    local app="$1"
+    local arch="$2"
+
+    log "Reducing the bundle to $arch"
+
+    # The Python wheels are universal2 binaries that carry an x86_64 slice and
+    # an arm64 slice. The two slices do not have the same deployment target:
+    # PySide6 6.4.3 ships an x86_64 slice that runs on macOS 10.14 next to
+    # an arm64 slice that needs macOS 11.0, because no Apple Silicon Mac
+    # ever ran an older system.
+    #
+    # Leaving the other architecture in the bundle has two consequences. The
+    # bundle is twice as large as it needs to be, and a bundle that claims
+    # to support macOS 10.15 contains a file that needs macOS 11.0, which
+    # is exactly the kind of mismatch that makes an installer fail on the
+    # system it promises to support.
+    #
+    # lipo removes the slices that do not belong to the architecture being
+    # built, so the bundle really contains only what the target system runs.
+    command -v lipo >/dev/null 2>&1 || fail "the lipo command is missing."
+
+    local file
+    local count=0
+    while IFS= read -r -d '' file; do
+        # A file that is not a Mach-O binary has no slices and lipo refuses
+        # it; the magic number tells the two apart.
+        local magic
+        magic="$(LC_ALL=C head -c 4 "$file" | od -An -tx1 | tr -d ' \n')"
+        case "$magic" in
+            cffaedfe|cefaedfe|cafebabe|bebafeca) ;;
+            *) continue ;;
+        esac
+
+        # A thin binary that is already the right architecture is left alone.
+        local arches
+        arches="$(lipo -archs "$file" 2>/dev/null || true)"
+        [[ -n "$arches" ]] || continue
+        if [[ "$arches" == "$arch" ]]; then
+            continue
+        fi
+        if [[ "$arches" != *"$arch"* ]]; then
+            fail "$file has no $arch slice (it has: $arches)"
+        fi
+
+        lipo -thin "$arch" -output "$file.thin" "$file"
+        mv "$file.thin" "$file"
+        count=$((count + 1))
+    done < <(find "$app" -type f -print0)
+
+    log "Thinned $count file(s) to $arch"
 }
 
 # --- signing --------------------------------------------------------------
