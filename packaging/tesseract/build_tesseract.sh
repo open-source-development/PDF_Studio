@@ -1347,21 +1347,28 @@ if [[ "$(uname -s)" != "Darwin" ]] && have ldd; then
     ldd "$OUTPUT_DIR/bin/tesseract" || true
 fi
 
-if [[ "$(uname -s)" == "Darwin" ]]; then
-    # The staged runtime is the part of the bundle that is built outside the
-    # Python dependency set, so it is the part that can break the minimum
-    # system version. Two things are checked here:
-    #
-    #   * every Mach-O file of the stage links against nothing but the
-    #     libraries of the operating system. A library from anywhere else - a
-    #     Homebrew keg, for instance - is built for the macOS release of the
-    #     build machine and refuses to load on an older system.
-    #   * the deployment target of every Mach-O file of the stage is not newer
-    #     than the target the bundle claims to support.
-    #
-    # The published v0.1.0 bundle shipped a Homebrew libzstd that required
-    # macOS 15, and the installer refused to start on anything older. The
-    # check below is what stops the same thing from happening again.
+# Check the staged runtime on macOS.
+#
+# The staged runtime is the part of the bundle that is built outside the
+# Python dependency set, so it is the part that can break the minimum
+# system version. Two things are checked here:
+#
+#   * every Mach-O file of the stage links against nothing but the
+#     libraries of the operating system. A library from anywhere else - a
+#     Homebrew keg, for instance - is built for the macOS release of the
+#     build machine and refuses to load on an older system.
+#   * the deployment target of every Mach-O file of the stage is not newer
+#     than the target the bundle claims to support.
+#
+# The published v0.1.0 bundle shipped a Homebrew libzstd that required
+# macOS 15, and the installer refused to start on anything older. The
+# check below is what stops the same thing from happening again.
+#
+# The check is a function of its own: the variables it works with are
+# declared "local", and "local" is only allowed inside a function. The
+# check used to be a block at the top level of the script, where the shell
+# refused to run it with "local: can only be used in a function".
+check_macos_deployment_target() {
     log "Checking the staged Tesseract against the deployment target"
 
     # Every Mach-O file in the stage is checked, not only the executable.
@@ -1378,7 +1385,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
             *) continue ;;
         esac
 
-        external_dependencies=""
+        local external_dependencies=""
         while read -r dependency; do
             [[ -n "$dependency" ]] || continue
             case "$dependency" in
@@ -1423,6 +1430,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
             log "warning: $stage_binary does not record a deployment target"
         fi
     done < <(find "$OUTPUT_DIR" -type f -print0)
+}
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    check_macos_deployment_target
 fi
 
 log "Built Tesseract 5.5.1 stage: $OUTPUT_DIR"

@@ -1947,6 +1947,137 @@ def test_tesseract_libpng_build_creates_the_short_library_name(tmp_path):
     )
 
 
+def _run_deployment_check(
+    tmp_path: Path,
+    linked_libraries: list[str],
+    deployment_target: str,
+) -> tuple[int, str, str]:
+    """Run the extracted macOS deployment check against a fake stage.
+
+    Args:
+        tmp_path: pytest temporary directory.
+        linked_libraries: what the stubbed "otool -L" reports.
+        deployment_target: what the stubbed "otool -l" reports as the
+            minimum macOS version of the staged file.
+
+    Returns:
+        (returncode, stdout+stderr, the path of the staged file)
+    """
+    script_path = PACKAGING / "tesseract" / "build_tesseract.sh"
+    function = _shell_function(script_path, "check_macos_deployment_target")
+
+    stage = tmp_path / "stage"
+    (stage / "bin").mkdir(parents=True)
+    staged = stage / "bin" / "tesseract"
+    # A little-endian 64-bit Mach-O header. The check recognises the file by
+    # its magic number before it hands it to otool.
+    staged.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 64)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    otool_stub = bin_dir / "otool"
+    otool_stub.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  -L)\n"
+        '    echo "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"\n'
+        + "".join(
+            f'    echo "{library} (compatibility version 1.0.0)"\n'
+            for library in linked_libraries
+        )
+        + "    ;;\n"
+        "  -l)\n"
+        "    echo '  cmd LC_BUILD_VERSION'\n"
+        '    echo "  minos $FAKE_MINOS sdk 15.0"\n'
+        "    ;;\n"
+        "esac\n"
+    )
+    otool_stub.chmod(0o755)
+
+    program = "\n".join(
+        [
+            "set -euo pipefail",
+            f'OUTPUT_DIR="{stage}"',
+            'MACOSX_DEPLOYMENT_TARGET="10.15"',
+            "log() { :; }",
+            'fail() { echo "fail: $*" >&2; exit 1; }',
+            function,
+            "check_macos_deployment_target",
+        ]
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["FAKE_MINOS"] = deployment_target
+
+    result = subprocess.run(
+        ["bash", "-c", program],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return result.returncode, result.stdout + result.stderr, str(staged)
+
+
+def test_macos_deployment_check_reports_a_library_outside_the_system(tmp_path):
+    """A staged file that links against a Homebrew library has to be caught.
+
+    The published v0.1.0 bundle shipped a Homebrew libzstd, and the
+    installer refused to start on anything older than macOS 15.
+    """
+    returncode, output, staged = _run_deployment_check(
+        tmp_path,
+        linked_libraries=["/opt/homebrew/opt/zstd/lib/libzstd.1.dylib"],
+        deployment_target="10.15",
+    )
+    assert returncode != 0, output
+    assert "must not depend on a library outside the operating system" in output
+    assert staged in output
+
+
+def test_macos_deployment_check_rejects_a_newer_deployment_target(tmp_path):
+    """A staged file that was built for a newer macOS has to be caught."""
+    returncode, output, _ = _run_deployment_check(
+        tmp_path,
+        linked_libraries=[],
+        deployment_target="15.0",
+    )
+    assert returncode != 0, output
+    assert "requires macOS 15.0" in output
+
+
+def test_macos_deployment_check_accepts_the_claimed_floor(tmp_path):
+    """A staged file that matches the floor has to pass the check."""
+    returncode, output, _ = _run_deployment_check(
+        tmp_path,
+        linked_libraries=[],
+        deployment_target="10.15",
+    )
+    assert returncode == 0, output
+    assert "local" not in output, (
+        "the check must not run at the top level of the script, where the "
+        "shell refuses the local keyword"
+    )
+
+
+def test_macos_deployment_check_is_a_function():
+    """The deployment check has to be a function.
+
+    The check declares its variables with the "local" keyword, and the
+    shell only accepts that keyword inside a function. The check used to
+    be a block at the top level of the script, where the build stopped
+    with "local: can only be used in a function".
+    """
+    script_path = PACKAGING / "tesseract" / "build_tesseract.sh"
+    function = _shell_function(script_path, "check_macos_deployment_target")
+    assert "local " in function
+
+    # The call has to be there as well, and it has to be guarded so that
+    # the check only runs where its tools exist.
+    text = script_path.read_text()
+    assert "check_macos_deployment_target" in text
+    assert text.count("check_macos_deployment_target") >= 2
+
+
 def _spec_function(name: str):
     """Load a single function out of the PyInstaller spec file.
 
