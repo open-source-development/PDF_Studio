@@ -9,6 +9,55 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Nothing yet.
 
+## [0.1.1] — 2026-12-02
+
+A packaging release. The application code is unchanged; what changed is the
+bundle: the minimum operating system each installer actually needs, and the
+checks that keep it that way.
+
+### Fixed
+
+- **macOS installers now run on the macOS versions they promise.** The 0.1.0
+  Apple Silicon bundle shipped 100 Mach-O files that required macOS 15, so it
+  refused to start on Big Sur through Sonoma even though its installer claimed
+  macOS 11.0. The Apple Silicon bundle now runs on macOS 11.0 (Big Sur) and
+  the Intel bundle on macOS 10.15 (Catalina), which is what the download
+  table has always promised. The cause was the dependency set: the wheels
+  that were resolved for the bundle carried slices that target a newer macOS
+  than the bundle's own deployment target. Each architecture now has its own
+  pinned dependency set — PySide6-Essentials 6.4.3 for Intel and 6.7.3 for
+  Apple Silicon, with PyMuPDF, OpenCV, ONNX Runtime and NumPy pinned to
+  matching versions — and every Mach-O file in the bundle is checked against
+  the floor for its architecture before the installer is written.
+- **Each macOS bundle contains only its own architecture.** The wheels that
+  ship universal2 binaries are now thinned to the architecture being built,
+  so the Intel installer carries no Apple Silicon code and the Apple Silicon
+  installer carries no Intel code.
+- **The Linux bundle now starts on Ubuntu 22.04 as well as Ubuntu 24.04.**
+  The 0.1.0 bundle was frozen on Ubuntu 24.04 and needed glibc 2.38, so it
+  would not start on Ubuntu 22.04. It is now built on Ubuntu 22.04 and needs
+  only glibc 2.35, and the build fails if any file in it needs a newer glibc.
+
+### Added
+
+- **A dependency-floor gate that runs before every macOS build.** The wheel
+  closure for each architecture is resolved and inspected on Linux, so a
+  dependency that would raise the minimum macOS version is caught in minutes
+  instead of after a full macOS build.
+- **A GUI regression test for the installed Linux bundle.** The frozen
+  application is started, its document bridge is driven through opening,
+  rendering, searching and describing a document, and the graphical launch is
+  checked for a clean log.
+- **A universal2 macOS build** that runs natively on both architectures, and
+  a release job that attaches it once the merge succeeds.
+- **Application screenshots** in the light and dark themes, captured from the
+  real application.
+
+### Changed
+
+- The release pipeline takes the tag from a workflow input, so the installers
+  for an existing release can be rebuilt without moving a tag.
+
 ## [0.1.0] — 2026-11-29
 
 The first public development preview. Everything below was built, tested and
@@ -86,5 +135,6 @@ is not reflow editing, signatures are visual only, no PDF/A or PDF/UA
 conformance is claimed, OCR accuracy depends on scan quality, and the Windows
 installer is unsigned.
 
-[Unreleased]: https://github.com/open-source-development/PDF_Studio/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/open-source-development/PDF_Studio/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/open-source-development/PDF_Studio/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/open-source-development/PDF_Studio/releases/tag/v0.1.0

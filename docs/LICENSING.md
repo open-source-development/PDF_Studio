@@ -1,7 +1,7 @@
 # PDF Studio - Licensing Policy
 
 - **Last updated:** 29 November 2026
-- **Applies to:** PDF Studio 0.1.0 and later
+- **Applies to:** PDF Studio 0.1.1 and later
 - **Developer:** Sandeep Lohani
 - **Contact:** osdev.admin@gmail.com
 

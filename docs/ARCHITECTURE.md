@@ -1,6 +1,6 @@
 # Architecture
 
-PDF Studio 0.1.0 is a local-first desktop PDF workspace built with Python 3.11+,
+PDF Studio 0.1.1 is a local-first desktop PDF workspace built with Python 3.11+,
 PySide6, PyMuPDF, Pillow, and SQLite. It is one application with contextual
 workspaces, not a collection of separate tools.
 

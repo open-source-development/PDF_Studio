@@ -21,9 +21,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to rebuild the installers for (e.g. v0.1.0)"
+        description: "Existing release tag to rebuild the installers for (e.g. v0.1.1)"
         required: true
-        default: "v0.1.0"
+        default: "v0.1.1"
         type: string
   push:
     tags:
@@ -397,7 +397,7 @@ jobs:
   dependency-floor:
     # Before any macOS wheel is downloaded on a macOS runner, verify on Linux
     # that the pinned dependencies keep every architecture slice inside the
-    # deployment-target floor. This is the pre-flight check for the v0.1.0
+    # deployment-target floor. This is the pre-flight check for the v0.1.1
     # regression: the published arm64 bundle shipped 100 Mach-O files that
     # required macOS 15 although the bundle claimed macOS 11.0.
     #

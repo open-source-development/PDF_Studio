@@ -69,7 +69,7 @@ works.
 
 ## Status
 
-**0.1.0 development preview.** The reader, review, organise, form, visual
+**0.1.1 development preview.** The reader, review, organise, form, visual
 signature, protection-copy, unlock, redaction, metadata, attachment, import,
 conversion, compare, in-place text replacement, Word/Excel/PowerPoint/HTML
 export, print, crash-recovery, and external-change workflows are functional. The
@@ -94,8 +94,8 @@ runtime, so users do not install Python or Tesseract separately. The Linux
 package depends on `libc6` only — the XCB, Wayland, TIFF and OpenGL libraries
 are inside the application directory — and a portable `.tar.xz` (with a
 `.tar.gz` alongside it for machines without an XZ decompressor) is produced
-for machines that do not allow installing packages. It needs glibc 2.38 or
-newer, so Ubuntu 24.04 and Debian 12 or newer. The Windows MSI can be built
+for machines that do not allow installing packages. It needs glibc 2.35 or
+newer, so Ubuntu 22.04 and Debian 12 or newer. The Windows MSI can be built
 either on Windows or on Linux, where a Windows Python runs under Wine to
 freeze the application and the native msitools WiX compiler (`wixl`) produces
 the installer; see `docs/PACKAGING.md`.
@@ -133,12 +133,12 @@ Every release is a GitHub Release on this repository. The artifacts are:
 
 | Platform | File | Install |
 | --- | --- | --- |
-| Linux (Ubuntu/Debian x86_64) | `pdfstudio_0.1.0_amd64.deb` | `sudo apt install ./pdfstudio_0.1.0_amd64.deb` |
-| Linux (portable) | `pdfstudio_0.1.0_amd64.tar.xz` | `tar -xJf pdfstudio_0.1.0_amd64.tar.xz && ./pdfstudio/run.sh` |
-| Linux (portable, no `xz`) | `pdfstudio_0.1.0_amd64.tar.gz` | `tar -xzf pdfstudio_0.1.0_amd64.tar.gz && ./pdfstudio/run.sh` |
-| Windows (x64) | `pdfstudio_0.1.0_x64.msi` | double-click, or `msiexec /i pdfstudio_0.1.0_x64.msi` |
-| macOS (Apple Silicon) | `pdfstudio_0.1.0_arm64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.0_arm64.pkg -target /` |
-| macOS (Intel) | `pdfstudio_0.1.0_x64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.0_x64.pkg -target /` |
+| Linux (Ubuntu/Debian x86_64) | `pdfstudio_0.1.1_amd64.deb` | `sudo apt install ./pdfstudio_0.1.1_amd64.deb` |
+| Linux (portable) | `pdfstudio_0.1.1_amd64.tar.xz` | `tar -xJf pdfstudio_0.1.1_amd64.tar.xz && ./pdfstudio/run.sh` |
+| Linux (portable, no `xz`) | `pdfstudio_0.1.1_amd64.tar.gz` | `tar -xzf pdfstudio_0.1.1_amd64.tar.gz && ./pdfstudio/run.sh` |
+| Windows (x64) | `pdfstudio_0.1.1_x64.msi` | double-click, or `msiexec /i pdfstudio_0.1.1_x64.msi` |
+| macOS (Apple Silicon) | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.1_arm64.pkg -target /` |
+| macOS (Intel) | `pdfstudio_0.1.1_x64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.1_x64.pkg -target /` |
 
 `SHA256SUMS` is published next to them; check it with
 `sha256sum -c SHA256SUMS`. `RELEASE.txt` describes the artifacts in detail.
@@ -146,9 +146,15 @@ Each artifact is also published under a bare name (`pdfstudio.deb`,
 `pdfstudio.tar.xz`, `pdfstudio.tar.gz`, `pdfstudio.msi`) that always points
 at the current version, so a download link can be kept stable across releases.
 
-The Linux artifacts need the glibc of **Ubuntu 24.04 / Debian 12 or newer**,
+The Linux artifacts need the glibc of **Ubuntu 22.04 / Debian 12 or newer**,
 because the Qt libraries they bundle were built against it. Everything else
 they need is inside the application directory.
+
+The macOS artifacts need **macOS 11.0 (Big Sur) or newer** on Apple Silicon
+and **macOS 10.15 (Catalina) or newer** on Intel. Each bundle is built for one
+architecture and carries only that architecture's code, and every binary in it
+is checked against the minimum version before the installer is written — a
+release that would need a newer macOS fails the build instead of shipping.
 
 The Windows MSI is unsigned, so SmartScreen may show an unknown-publisher
 warning. The macOS `.dmg` and `.pkg` are built by the CI workflows from

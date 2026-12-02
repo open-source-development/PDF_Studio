@@ -6,7 +6,7 @@ PDF Studio is a development preview. Only the latest release receives fixes.
 
 | Version | Supported |
 | --- | --- |
-| 0.1.0 | Yes |
+| 0.1.1 | Yes |
 | Older releases | No |
 
 ## Reporting a vulnerability

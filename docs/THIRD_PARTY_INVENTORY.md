@@ -1,7 +1,7 @@
 # PDF Studio - Third-Party Inventory
 
 - **Last reviewed:** 29 November 2026
-- **Applies to:** PDF Studio 0.1.0 and later
+- **Applies to:** PDF Studio 0.1.1 and later
 - **Developer:** Sandeep Lohani
 
 Every third-party component the application ships or depends on, with the version that was reviewed, the licence, and the obligation that licence creates. This file is generated from `src/pdf_studio/legal/inventory.py`; edit that file and run `python scripts/render_legal_docs.py`.

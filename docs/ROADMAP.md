@@ -9,7 +9,7 @@ boundaries are explained in `docs/ARCHITECTURE.md`.
 
 ## 1. Current position
 
-**Version:** 0.1.0 development preview  
+**Version:** 0.1.1 development preview  
 **Platform tested:** Linux, offscreen Qt test runs and a local display smoke  
 **Distribution:** self-contained Linux `.deb` and Windows `.msi` previews, and
 macOS `.dmg`/`.pkg` installers built by the per-architecture CI jobs on

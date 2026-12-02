@@ -17,7 +17,7 @@
 
 """PDF Studio - a local-first desktop PDF workspace."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 APP_NAME = "PDF Studio"
 APP_TAGLINE = "Total document command"
 APP_DISPLAY_NAME = f"{APP_NAME} - {APP_TAGLINE}"

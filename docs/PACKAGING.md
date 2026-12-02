@@ -60,11 +60,11 @@ sudo apt-get install -y \
 Outputs:
 
 ```text
-dist/pdfstudio_0.1.0_amd64.deb
+dist/pdfstudio_0.1.1_amd64.deb
 dist/pdfstudio.deb
-dist/pdfstudio_0.1.0_amd64.tar.gz
+dist/pdfstudio_0.1.1_amd64.tar.gz
 dist/pdfstudio.tar.gz
-dist/pdfstudio_0.1.0_amd64.tar.xz
+dist/pdfstudio_0.1.1_amd64.tar.xz
 dist/pdfstudio.tar.xz
 ```
 
@@ -156,10 +156,14 @@ Three details make this work in practice:
 
 The C runtime itself cannot be bundled. The dynamic loader, `libc` and the
 other core objects have to match the kernel and the rest of the system. The
-bundle is therefore built on Ubuntu 24.04 and needs glibc 2.38 or newer; the
-only libraries it expects from the operating system are `libc.so.6`,
-`libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `libresolv.so.2`, `librt.so.1`
-and `libutil.so.1`, all of which are part of the `libc6` package.
+bundle is therefore built on Ubuntu 22.04 and needs glibc 2.35 or newer, so
+it starts on Ubuntu 22.04 and on Ubuntu 24.04 and later; the only libraries it
+expects from the operating system are `libc.so.6`, `libdl.so.2`, `libm.so.6`,
+`libpthread.so.0`, `libresolv.so.2`, `librt.so.1` and `libutil.so.1`, all of
+which are part of the `libc6` package. The build reads the symbol versions
+out of every bundled ELF file and fails when one of them needs a newer glibc
+than the floor, so a bundle that would not start on Ubuntu 22.04 is never
+published.
 
 ### Checking that the installer is portable
 
@@ -168,7 +172,7 @@ Ubuntu container, which has glibc but no X11, no XCB, no Wayland and no
 OpenGL, and then starts the installed application:
 
 ```bash
-./packaging/linux/test_minimal_container.sh dist/pdfstudio_0.1.0_amd64.deb
+./packaging/linux/test_minimal_container.sh dist/pdfstudio_0.1.1_amd64.deb
 ```
 
 ### The portable archives
@@ -196,8 +200,8 @@ the application, runs the bundled Tesseract, and confirms that the licence, the
 source offer and the notices are inside the archive:
 
 ```bash
-./packaging/linux/test_portable_archive.sh dist/pdfstudio_0.1.0_amd64.tar.xz
-./packaging/linux/test_portable_archive.sh dist/pdfstudio_0.1.0_amd64.tar.gz
+./packaging/linux/test_portable_archive.sh dist/pdfstudio_0.1.1_amd64.tar.xz
+./packaging/linux/test_portable_archive.sh dist/pdfstudio_0.1.1_amd64.tar.gz
 ```
 
 The archive is unpacked into a directory the script owns, so the test never
@@ -279,7 +283,7 @@ Outputs:
 
 ```text
 dist/pdfstudio.msi
-dist/pdfstudio_0.1.0_x64.msi
+dist/pdfstudio_0.1.1_x64.msi
 ```
 
 Three Wine quirks are handled inside the scripts and are worth knowing if you
@@ -347,7 +351,7 @@ Outputs:
 
 ```text
 dist\pdfstudio.msi
-dist\pdfstudio_0.1.0_x64.msi
+dist\pdfstudio_0.1.1_x64.msi
 ```
 
 This is the installer that the release publishes. It is built with the WiX
@@ -440,9 +444,9 @@ be emulated. To produce the universal2 bundle, build the two native bundles on
 their own machines and copy them into `build/macos/x86_64` and
 `build/macos/arm64`, then run `--arch universal2`.
 
-The GitHub Actions workflow does exactly this: `macos-13` builds the Intel
-bundle, `macos-14` builds the Apple Silicon bundle, and a third job combines
-them with `lipo`.
+The GitHub Actions workflow does exactly this: `macos-15-intel` builds the
+Intel bundle, `macos-15` builds the Apple Silicon bundle, and a third job
+combines them with `lipo`.
 
 ### Prerequisites
 
@@ -460,15 +464,47 @@ The script creates a separate virtual environment per architecture
 (`.venv` for the host, `.venv-macos-<arch>` for the others), because a virtual
 environment belongs to exactly one architecture.
 
+### The deployment-target floor
+
+Each architecture has its own minimum macOS version, and the bundle is only
+allowed to contain code that runs on it:
+
+| Architecture | Minimum macOS | Python | PySide6-Essentials |
+| --- | --- | --- | --- |
+| `x86_64` (Intel) | 10.15 (Catalina) | 3.11 | 6.4.3 |
+| `arm64` (Apple Silicon) | 11.0 (Big Sur) | 3.11 | 6.7.3 |
+
+The pins live in `packaging/macos/dependency_floor.py`, which is the single
+source of truth: `build_macos.sh` installs the requirements it produces, and
+`check_dependency_floor.py` verifies the same set before a macOS build starts.
+
+Three things enforce the floor:
+
+- **The dependency set.** The wheels that ship universal2 binaries carry an
+  x86_64 slice and an arm64 slice with different deployment targets, and a
+  wheel built for a recent macOS targets a version far above the floor. The
+  per-architecture pins keep every wheel inside it.
+- **The thinning step.** The wheels that publish universal2 binaries are
+  thinned with `lipo -thin` to the architecture being built, so the Intel
+  bundle carries no Apple Silicon code and the Apple Silicon bundle carries no
+  Intel code. A bundle therefore contains exactly one architecture.
+- **The verification step.** `packaging/verify_bundle.py --expect-arch
+  <arch>` reads the deployment target out of every Mach-O file in the built
+  bundle and fails when a slice needs a newer macOS than the floor for that
+  architecture. The check is per architecture, so an Intel slice that targets
+  10.14 does not make an Apple Silicon bundle fail. `LSMinimumSystemVersion`
+  in `Info.plist` is taken from the same floor, so the installer cannot
+  promise a version the bundle does not support.
+
 ### Outputs
 
 ```text
-dist/pdfstudio_0.1.0_x64.dmg
-dist/pdfstudio_0.1.0_x64.pkg
-dist/pdfstudio_0.1.0_arm64.dmg
-dist/pdfstudio_0.1.0_arm64.pkg
-dist/pdfstudio_0.1.0_universal2.dmg
-dist/pdfstudio_0.1.0_universal2.pkg
+dist/pdfstudio_0.1.1_x64.dmg
+dist/pdfstudio_0.1.1_x64.pkg
+dist/pdfstudio_0.1.1_arm64.dmg
+dist/pdfstudio_0.1.1_arm64.pkg
+dist/pdfstudio_0.1.1_universal2.dmg
+dist/pdfstudio_0.1.1_universal2.pkg
 dist/pdfstudio.dmg          (alias for the host architecture)
 dist/pdfstudio.pkg          (alias for the host architecture)
 ```
@@ -534,13 +570,13 @@ The Linux and Windows artifacts built in this workspace are:
 
 ```text
 dist/pdfstudio.deb
-dist/pdfstudio_0.1.0_amd64.deb
+dist/pdfstudio_0.1.1_amd64.deb
 dist/pdfstudio.tar.gz
-dist/pdfstudio_0.1.0_amd64.tar.gz
+dist/pdfstudio_0.1.1_amd64.tar.gz
 dist/pdfstudio.tar.xz
-dist/pdfstudio_0.1.0_amd64.tar.xz
+dist/pdfstudio_0.1.1_amd64.tar.xz
 dist/pdfstudio.msi
-dist/pdfstudio_0.1.0_x64.msi
+dist/pdfstudio_0.1.1_x64.msi
 ```
 
 The MSI was built on Linux: a Windows Python ran under Wine to freeze the
@@ -575,14 +611,28 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | Job | Runner | Produces |
 | --- | --- | --- |
 | `test` | `ubuntu-24.04` | licence headers, static checks and the test suite |
-| `linux-deb` | `ubuntu-24.04` | `pdfstudio_0.1.0_amd64.deb`, the portable archives |
-| `windows-msi` | `windows-2022` | `pdfstudio_0.1.0_x64.msi` |
-| `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.0_x64.msi` (check, not published) |
-| `macos-arm64` | `macos-15` | `pdfstudio_0.1.0_arm64.dmg`, `.pkg` |
-| `macos-x64` | `macos-15-intel` | `pdfstudio_0.1.0_x64.dmg`, `.pkg` |
-| `macos-universal2` | `macos-15` | `pdfstudio_0.1.0_universal2.dmg`, `.pkg` |
+| `dependency-floor` | `ubuntu-24.04` | the macOS dependency floor check (no artifact) |
+| `linux-deb` | `ubuntu-24.04` | `pdfstudio_0.1.1_amd64.deb`, the portable archives |
+| `windows-msi` | `windows-2022` | `pdfstudio_0.1.1_x64.msi` |
+| `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.1_x64.msi` (check, not published) |
+| `macos-arm64` | `macos-15` | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` |
+| `macos-x64` | `macos-15-intel` | `pdfstudio_0.1.1_x64.dmg`, `.pkg` |
+| `macos-universal2` | `macos-15` | `pdfstudio_0.1.1_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
 | `publish-universal2` | `ubuntu-24.04` | the universal2 installers, added to the published release |
+
+The `dependency-floor` job runs before the two macOS build jobs and needs no
+macOS runner. It resolves the wheel closure each macOS architecture would
+install — with `pip download --platform`, so nothing is installed — and reads
+the deployment target out of every Mach-O slice in every wheel. A wheel whose
+slice targets a newer macOS than the floor for its architecture fails the job
+and the macOS builds never start. This is the check that stops the regression
+that made the 0.1.0 Apple Silicon bundle require macOS 15: the dependency set
+had drifted to versions whose slices are built for a much newer macOS than the
+bundle's own deployment target. The pins it checks live in
+`packaging/macos/dependency_floor.py`, and the same file supplies the
+requirements that `packaging/macos/build_macos.sh` installs, so the check and
+the build cannot disagree about what is in the bundle.
 
 The `release` job needs every other job except `macos-universal2`, and only
 three of them gate it: `test`, `linux-deb` and `windows-msi`, which are the
@@ -627,7 +677,7 @@ A manual run asks for the tag to build:
 workflow_dispatch:
   inputs:
     tag:
-      description: "Existing release tag to rebuild the installers for (e.g. v0.1.0)"
+      description: "Existing release tag to rebuild the installers for (e.g. v0.1.1)"
 ```
 
 The input matters. A manual run starts from a branch, so without it the
