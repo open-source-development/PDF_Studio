@@ -1,0 +1,66 @@
+# PDF Studio - a local-first desktop PDF workspace.
+#
+# Copyright (C) 2026 Sandeep Lohani
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+# Build environment for the Linux installers.
+#
+# This image is based on Ubuntu 22.04 (jammy) to produce a frozen bundle
+# that runs on both Ubuntu 22.04 and 24.04. The glibc floor is 2.35.
+#
+# Build with:
+#   docker build -t pdfstudio-build:jammy -f packaging/linux/Dockerfile.build .
+#
+# Run the build:
+#   docker run --rm -v $(pwd):/workspace -w /workspace pdfstudio-build:jammy \
+#     /workspace/packaging/linux/build_in_docker.sh
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install system packages: build tools + Python 3.12 from deadsnakes +
+# runtime libraries that the frozen bundle needs (t64 names resolved by
+# install_runtime_packages.py during the build).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    software-properties-common \
+    ca-certificates \
+    gnupg \
+    && add-apt-repository -y ppa:deadsnakes/ppa \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+    python3.12 \
+    python3.12-venv \
+    python3.12-dev \
+    autoconf automake binutils build-essential \
+    cmake curl fakeroot dpkg-dev libarchive-dev libicu-dev \
+    libjpeg-dev libjpeg-turbo8-dev libpng-dev libtool \
+    ninja-build patchelf pkg-config zlib1g-dev \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create a non-root user that matches the host UID/GID for file permissions.
+# The build script runs as this user, so files created in the workspace are
+# owned by the host user.
+ARG USER_UID=1000
+ARG USER_GID=1000
+RUN groupadd -g ${USER_GID} pdfstudio && \
+    useradd -m -u ${USER_UID} -g ${USER_GID} -s /bin/bash pdfstudio
+
+WORKDIR /workspace
+
+# The entrypoint runs the build script. The container is started with the
+# repository mounted at /workspace.
+ENTRYPOINT ["/bin/bash"]

@@ -49,6 +49,8 @@ import fnmatch
 import importlib.util
 import json
 import os
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -312,6 +314,107 @@ def _check_bundled_libraries(root: Path) -> Check:
     )
 
 
+def _check_glibc_floor(root: Path) -> Check:
+    """Check the maximum glibc version required by the bundle.
+
+    On Linux the frozen application is linked against the system glibc of the
+    build machine. Every ELF file records the glibc versions it needs in its
+    version definition section. The highest version required by any file in
+    the bundle is the minimum glibc the target machine must have. The package
+    must declare this floor in its dependencies (e.g. ``Depends: libc6
+    (>= 2.35)``).
+
+    This check reports the maximum GLIBC_x.y version found in the bundle and
+    fails if it exceeds the declared floor. The floor defaults to 2.35
+    (Ubuntu 22.04) and can be overridden with the PDFSTUDIO_GLIBC_FLOOR
+    environment variable.
+    """
+    if sys.platform != "linux":
+        return Check(
+            name="glibc floor",
+            passed=True,
+            detail=f"not checked on {sys.platform}",
+        )
+
+    import os
+    floor_str = os.environ.get("PDFSTUDIO_GLIBC_FLOOR", "2.35")
+    try:
+        floor_major, floor_minor = map(int, floor_str.split("."))
+    except ValueError:
+        return Check(
+            name="glibc floor",
+            passed=False,
+            detail=f"invalid PDFSTUDIO_GLIBC_FLOOR: {floor_str}",
+        )
+
+    # Use readelf --dyn-syms to get symbol versions (e.g. "fmod@GLIBC_2.38")
+    glibc_version_re = re.compile(r"@GLIBC_(\d+)\.(\d+)")
+    max_major = 0
+    max_minor = 0
+    max_file: Path | None = None
+
+    if shutil.which("readelf") is None:
+        return Check(
+            name="glibc floor",
+            passed=True,
+            detail="readelf is unavailable; skipped",
+        )
+
+    for current, _dirs, files in os.walk(root):
+        for name in files:
+            path = Path(current) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            # Only check ELF files
+            try:
+                with open(path, "rb") as f:
+                    if f.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+
+            try:
+                result = subprocess.run(
+                    ["readelf", "--dyn-syms", "-W", str(path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+            if result.returncode != 0:
+                continue
+
+            for line in result.stdout.splitlines():
+                match = glibc_version_re.search(line)
+                if match:
+                    major, minor = map(int, match.groups())
+                    if (major, minor) > (max_major, max_minor):
+                        max_major, max_minor = major, minor
+                        max_file = path
+
+    if max_file is None:
+        return Check(
+            name="glibc floor",
+            passed=True,
+            detail="no glibc version requirements found in ELF files",
+        )
+
+    required_str = f"{max_major}.{max_minor}"
+    declared_str = f"{floor_major}.{floor_minor}"
+    passed = (max_major, max_minor) <= (floor_major, floor_minor)
+
+    detail = f"max required GLIBC_{required_str} (in {max_file.relative_to(root)}), floor GLIBC_{declared_str}"
+    return Check(
+        name="glibc floor",
+        passed=passed,
+        detail=detail,
+        examples=[f"floor: GLIBC_{declared_str}", f"required: GLIBC_{required_str}"],
+    )
+
+
 def _check_dynamic_dependencies(executable: Path) -> Check:
     """Report unresolved shared libraries for a Linux or macOS executable."""
 
@@ -525,6 +628,93 @@ def _check_architecture(root: Path, expected: str) -> Check:
     )
 
 
+def _check_macos_deployment_target(root: Path) -> Check:
+    """Check that the bundle's deployment targets match the declared minimum.
+
+    Every Mach-O file in a macOS bundle carries a deployment target (the
+    LC_BUILD_VERSION minos or LC_VERSION_MIN_MACOSX_VERSION). The highest
+    target among all files is the minimum macOS version the bundle can run
+    on. This must not exceed the LSMinimumSystemVersion declared in
+    Info.plist, otherwise the app will fail to launch on systems the
+    installer claims to support.
+
+    The check is skipped on non-macOS platforms or when the Mach-O helper
+    is unavailable.
+    """
+    if sys.platform != "darwin" or _macho is None:
+        return Check(
+            name="macOS deployment target",
+            passed=True,
+            detail=f"not checked on {sys.platform}",
+        )
+
+    return _compute_macos_deployment_target(root, _macho)
+
+
+def _compute_macos_deployment_target(root: Path, macho_module) -> Check:
+    """The body of the macOS deployment target check.
+
+    It takes the Mach-O helper as an argument so it can be exercised on
+    any platform: the check itself only runs on a macOS build machine,
+    but the logic it implements is the same everywhere.
+    """
+
+    # Find the maximum deployment target across all Mach-O files
+    max_major = 0
+    max_minor = 0
+    max_patch = 0
+    max_file: Path | None = None
+    inspected = 0
+
+    for current, directories, files in os.walk(root):
+        directories.sort()
+        for name in sorted(files):
+            absolute = Path(current) / name
+            if absolute.is_symlink():
+                continue
+            dep = macho_module.deployment_target(absolute)
+            if dep is not None:
+                major, minor, patch = dep
+                if (major, minor, patch) > (max_major, max_minor, max_patch):
+                    max_major, max_minor, max_patch = major, minor, patch
+                    max_file = absolute
+                inspected += 1
+
+    if max_file is None:
+        return Check(
+            name="macOS deployment target",
+            passed=True,
+            detail="no Mach-O files with deployment target found",
+        )
+
+    # Read LSMinimumSystemVersion from Info.plist
+    plist_path = root / "Contents" / "Info.plist"
+    declared_major = 11  # Default from pdfstudio.spec
+    declared_minor = 0
+    if plist_path.is_file():
+        try:
+            with open(plist_path, "rb") as f:
+                plist = plistlib.load(f)
+            version_str = plist.get("LSMinimumSystemVersion", "11.0")
+            parts = version_str.split(".")
+            declared_major = int(parts[0])
+            declared_minor = int(parts[1]) if len(parts) > 1 else 0
+        except (OSError, plistlib.InvalidFileException, ValueError, IndexError):
+            pass
+
+    required_str = f"{max_major}.{max_minor}"
+    declared_str = f"{declared_major}.{declared_minor}"
+    passed = (max_major, max_minor) <= (declared_major, declared_minor)
+
+    detail = f"max required {required_str} (in {max_file.relative_to(root)}), declared {declared_str}"
+    return Check(
+        name="macOS deployment target",
+        passed=passed,
+        detail=detail,
+        examples=[f"declared: {declared_str}", f"required: {required_str}"],
+    )
+
+
 def _bundle_layout(root: Path, depth: int = 3) -> list[str]:
     """Describe the directories of a bundle, one line per directory.
 
@@ -600,6 +790,8 @@ def verify(
     if expect_arch:
         checks.append(_check_architecture(root, expect_arch))
 
+    checks.append(_check_macos_deployment_target(root))
+
     executable = _find_executable(root)
     if executable is None:
         checks.append(
@@ -620,6 +812,7 @@ def verify(
     )
     checks.append(_check_dynamic_dependencies(executable))
     checks.append(_check_bundled_libraries(root))
+    checks.append(_check_glibc_floor(root))
 
     if smoke_test:
         checks.append(_smoke_test(executable))

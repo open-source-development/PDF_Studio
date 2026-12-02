@@ -114,6 +114,78 @@ def _fat_macho(entries: list[tuple[int, bytes]]) -> bytes:
     return table + b"".join(slices)
 
 
+def _macho_with_build_version(cputype: int, major: int, minor: int, patch: int = 0) -> bytes:
+    """Build a thin Mach-O with an LC_BUILD_VERSION load command.
+
+    The version is encoded as (major << 16) | (minor << 8) | patch.
+    Platform 1 = macOS.
+    """
+
+    is_64 = cputype & 0x01000000
+    MH_MAGIC_64 = 0xFEEDFACF
+    MH_MAGIC = 0xFEEDFACE
+    LC_BUILD_VERSION = 0x32
+
+    # Mach header
+    if is_64:
+        header = struct.pack(
+            "<IIIIIIII",
+            MH_MAGIC_64,
+            cputype,
+            3,  # cpusubtype
+            3,  # MH_EXECUTE
+            2,  # ncmds: segment + build_version
+            80,  # sizeofcmds
+            0,  # flags
+            0,  # reserved
+        )
+    else:
+        header = struct.pack(
+            "<IIIIIII",
+            MH_MAGIC,
+            cputype,
+            3,  # cpusubtype
+            3,  # MH_EXECUTE
+            2,  # ncmds
+            72,  # sizeofcmds
+            0,  # flags
+        )
+
+    # Minimal segment command (empty)
+    if is_64:
+        seg_cmd = struct.pack(
+            "<II16sQQQQIIII",
+            0x19,  # LC_SEGMENT_64
+            72,
+            b"__PAGEZERO\x00\x00\x00\x00\x00\x00\x00",
+            0, 0, 0, 0,  # vmaddr, vmsize, fileoff, filesize
+            0, 0, 0, 0,  # maxprot, initprot, nsects, flags
+        )
+    else:
+        seg_cmd = struct.pack(
+            "<II16sIIIIIII",
+            0x1,  # LC_SEGMENT
+            56,
+            b"__PAGEZERO\x00\x00\x00\x00\x00\x00\x00",
+            0, 0, 0, 0,  # vmaddr, vmsize, fileoff, filesize
+            0, 0, 0, 0,  # maxprot, initprot, nsects, flags
+        )
+
+    # LC_BUILD_VERSION command
+    minos = (major << 16) | (minor << 8) | patch
+    build_version = struct.pack(
+        "<IIIIII",
+        LC_BUILD_VERSION,
+        24,  # cmdsize
+        1,   # platform: macOS
+        minos,
+        0,   # sdk
+        0,   # ntools
+    )
+
+    return header + seg_cmd + build_version
+
+
 # ---------------------------------------------------------------------------
 # Mach-O parsing
 # ---------------------------------------------------------------------------
@@ -298,6 +370,128 @@ def test_merge_universal2_preserves_symlinks(tmp_path, fake_lipo):
     link = output / "Contents" / "Frameworks" / "libpython3.12.dylib"
     assert link.is_symlink()
     assert os.readlink(link) == "libpython3.12.1.0.dylib"
+
+
+# ---------------------------------------------------------------------------
+# macOS deployment target
+# ---------------------------------------------------------------------------
+
+
+def test_deployment_target_reads_the_build_version_command(tmp_path):
+    binary = tmp_path / "library.dylib"
+    binary.write_bytes(_macho_with_build_version(CPU_TYPE_ARM64, 15, 0))
+
+    assert macho.deployment_target(binary) == (15, 0, 0)
+
+
+def test_deployment_target_ignores_a_file_without_one(tmp_path):
+    binary = tmp_path / "library.dylib"
+    binary.write_bytes(_thin_macho(CPU_TYPE_ARM64))
+
+    assert macho.deployment_target(binary) is None
+
+
+def test_deployment_target_ignores_a_file_that_is_not_macho(tmp_path):
+    other = tmp_path / "notes.txt"
+    other.write_text("this is not a binary")
+
+    assert macho.deployment_target(other) is None
+
+
+def _make_macos_app(root: Path, minimum: str, targets: list[tuple[int, int]]) -> Path:
+    """Create a macOS app bundle with the given deployment targets.
+
+    ``minimum`` is the LSMinimumSystemVersion written into Info.plist.
+    ``targets`` are the (major, minor) deployment targets of the binaries
+    that are placed inside the bundle.
+    """
+
+    import plistlib
+
+    contents = root / "Contents"
+    macos = contents / "MacOS"
+    frameworks = contents / "Frameworks"
+    macos.mkdir(parents=True)
+    frameworks.mkdir(parents=True)
+
+    with open(contents / "Info.plist", "wb") as handle:
+        plistlib.dump(
+            {
+                "CFBundleIdentifier": "com.pdfstudio.app",
+                "LSMinimumSystemVersion": minimum,
+            },
+            handle,
+        )
+
+    executable = macos / "pdfstudio"
+    executable.write_bytes(_macho_with_build_version(CPU_TYPE_ARM64, *targets[0]))
+    executable.chmod(0o755)
+
+    for index, target in enumerate(targets[1:]):
+        (frameworks / f"lib{index}.dylib").write_bytes(
+            _macho_with_build_version(CPU_TYPE_ARM64, *target)
+        )
+
+    return root
+
+
+def test_deployment_target_check_accepts_a_consistent_bundle(tmp_path):
+    """Every binary must be no newer than the version Info.plist claims."""
+
+    app = _make_macos_app(tmp_path / "PDF Studio.app", "13.0", [(11, 0), (13, 0)])
+
+    check = verify_bundle._compute_macos_deployment_target(app, macho)
+
+    assert check.passed
+    assert "13.0" in check.detail
+    assert "13.0" in check.detail
+
+
+def test_deployment_target_check_rejects_a_bundle_that_is_too_new(tmp_path):
+    """A library built for a newer macOS breaks the promise in Info.plist.
+
+    This is the bug that made the published installers fail to start on
+    Catalina through Sonoma: the bundle said 11.0 but shipped a library
+    that needed macOS 15.
+    """
+
+    app = _make_macos_app(tmp_path / "PDF Studio.app", "11.0", [(11, 0), (15, 0)])
+
+    check = verify_bundle._compute_macos_deployment_target(app, macho)
+
+    assert not check.passed
+    assert "15.0" in check.detail
+
+
+def test_deployment_target_check_accepts_an_exact_match(tmp_path):
+    app = _make_macos_app(tmp_path / "PDF Studio.app", "10.15", [(10, 15)])
+
+    check = verify_bundle._compute_macos_deployment_target(app, macho)
+
+    assert check.passed
+
+
+def test_deployment_target_check_accepts_a_bundle_without_binaries(tmp_path):
+    """A bundle with nothing to inspect must not fail the build."""
+
+    app = tmp_path / "PDF Studio.app"
+    (app / "Contents").mkdir(parents=True)
+
+    check = verify_bundle._compute_macos_deployment_target(app, macho)
+
+    assert check.passed
+    assert "no Mach-O files" in check.detail
+
+
+def test_deployment_target_check_reads_the_declared_minimum(tmp_path):
+    """The declared minimum comes from Info.plist, not from a constant."""
+
+    app = _make_macos_app(tmp_path / "PDF Studio.app", "13.0", [(13, 0)])
+
+    check = verify_bundle._compute_macos_deployment_target(app, macho)
+
+    assert check.passed
+    assert "declared 13.0" in check.detail
 
 
 # ---------------------------------------------------------------------------

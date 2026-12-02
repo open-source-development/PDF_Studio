@@ -183,7 +183,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: Sandeep Lohani <osdev.admin@gmail.com>
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libc6
+Depends: libc6 (>= 2.35)
 Suggests: libreoffice
 Description: PDF Studio - local-first PDF workspace
  Read, edit, organize, sign, OCR, redact, compare, merge, split and protect

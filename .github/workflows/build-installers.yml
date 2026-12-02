@@ -71,9 +71,8 @@ jobs:
           # that a library is missing, and a test that depends on it would
           # fail for the wrong reason.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils \
-            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
-              | tr '\n' ' ')
+          sudo apt-get install -y --no-install-recommends binutils
+          python packaging/ci/install_runtime_packages.py
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -95,7 +94,20 @@ jobs:
     # archives and a Docker install test - and a job that is still running is
     # more likely to be stuck than slow.
     timeout-minutes: 90
+    # Build the Linux bundle on Ubuntu 22.04 (glibc 2.35) so it starts on both
+    # 22.04 and 24.04. The container runs on a 24.04 runner to stay on a
+    # supported image; the build itself sees the 22.04 library versions.
     runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+      options: --user root
+    env:
+      # The frozen bundle is built on 22.04 so its glibc floor is 2.35.
+      # The verification step checks this and fails if any file needs a newer glibc.
+      PDFSTUDIO_GLIBC_FLOOR: "2.35"
+      # The Tesseract build writes its stage directory into the container
+      # workspace; the host's prebuilt stage (from 24.04) must not be reused.
+      PDFSTUDIO_TESSERACT_STAGE: ${{ github.workspace }}/packaging/tesseract/stage-jammy
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -111,14 +123,15 @@ jobs:
           # resolution cannot produce a self-contained bundle. They are
           # installed here rather than fetched from the archive one package
           # at a time, which is far slower and can silently drift.
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
             autoconf automake binutils build-essential ca-certificates cmake \
             curl fakeroot dpkg-dev libarchive-dev libicu-dev \
             libjpeg-dev libjpeg-turbo8-dev libpng-dev libtool \
-            ninja-build patchelf pkg-config zlib1g-dev \
-            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
-              | tr '\n' ' ')
+            ninja-build patchelf pkg-config zlib1g-dev
+          # Install the runtime libraries that the frozen bundle needs.
+          # The package list resolves the t64 transition names automatically.
+          python packaging/ci/install_runtime_packages.py
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -138,7 +151,7 @@ jobs:
           python packaging/ci/with_diagnostics.py "Building the bundled Tesseract runtime" \
             packaging/tesseract/build_tesseract.sh \
             --source "$source" \
-            --output "$PWD/packaging/tesseract/stage" \
+            --output "$PWD/packaging/tesseract/stage-jammy" \
             --static
       - name: Build Debian package
         run: |
@@ -150,14 +163,14 @@ jobs:
           # account with access to the repository.
           python packaging/ci/with_diagnostics.py "Building the Debian package" \
             ./packaging/linux/build_deb.sh
-      - name: Check that the package installs without extra packages
+      - name: GUI smoke test on the installed bundle
         run: |
-          chmod +x packaging/linux/test_minimal_container.sh \
-            packaging/ci/with_diagnostics.py
-          package="$(ls dist/pdfstudio_*_amd64.deb | head -1)"
-          python packaging/ci/with_diagnostics.py \
-            "Installing the package in a minimal container" \
-            ./packaging/linux/test_minimal_container.sh "$package"
+          # The portable tarball is the same payload as the .deb but laid out
+          # for direct execution. We unpack it and run the full GUI smoke test
+          # (bridge protocol + graphical launch) inside the container, where
+          # the runtime libraries are already present.
+          tar -xzf dist/pdfstudio_*_amd64.tar.gz -C /tmp
+          python3 packaging/ci/gui_smoke_test.py /tmp/pdfstudio
       - uses: actions/upload-artifact@v4
         with:
           name: pdfstudio-linux-deb
@@ -169,6 +182,31 @@ jobs:
             dist/pdfstudio.tar.xz
             dist/pdfstudio_*.tar.xz
           if-no-files-found: error
+
+  linux-deb-minimal:
+    # The job above builds inside an ubuntu:22.04 container, which already has
+    # the graphics libraries. This job proves the packaged .deb installs on a
+    # machine that has nothing but glibc - it uses Docker (available on the
+    # runner host) and therefore cannot run inside a container itself.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs:
+      - linux-deb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pdfstudio-linux-deb
+          path: dist
+      - name: Test the package installs in a minimal container
+        run: |
+          package="$(ls dist/pdfstudio_*_amd64.deb | head -1)"
+          for image in ubuntu:22.04 ubuntu:24.04; do
+            echo "==> Testing $package in $image"
+            IMAGE="$image" \
+            IMAGE_NAME="pdfstudio-minimal-$image-test" \
+            bash packaging/linux/test_minimal_container.sh "$package"
+          done
 
   windows-msi:
     # The installer that is published: it is built with the WiX Toolset on a
@@ -369,6 +407,13 @@ jobs:
     # "The configuration 'macos-14-arm64-us-default' is not supported";
     # macos-15 is the current Apple Silicon image.
     runs-on: macos-15
+    env:
+      # The Tesseract build in this job has to use the same target as the
+      # application bundle, otherwise the executable inside the bundle is
+      # newer than the app that ships it and the app cannot start on the
+      # older systems the installer promises to support.
+      PDFSTUDIO_MACOS_DEPLOYMENT_TARGET: "11.0"
+      PDFSTUDIO_MACOS_DEPLOYMENT_TARGET_ARM64: "11.0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -438,6 +483,9 @@ jobs:
     # macos-13 is gone from the fleet; macos-15-intel is the Intel image that
     # replaced it.
     runs-on: macos-15-intel
+    env:
+      PDFSTUDIO_MACOS_DEPLOYMENT_TARGET: "10.15"
+      PDFSTUDIO_MACOS_DEPLOYMENT_TARGET_X86_64: "10.15"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

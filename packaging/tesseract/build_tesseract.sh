@@ -47,6 +47,10 @@ LEPTONICA_VERSION="1.83.1"
 TIFF_VERSION="4.7.0"
 LIBJPEG_VERSION="3.0.4"
 
+# macOS deployment target. Defaults to 10.15 (Catalina) for x86_64 compatibility.
+# Can be overridden with PDFSTUDIO_MACOS_DEPLOYMENT_TARGET environment variable.
+MACOSX_DEPLOYMENT_TARGET="${PDFSTUDIO_MACOS_DEPLOYMENT_TARGET:-10.15}"
+
 LEPTONICA_URL="https://github.com/DanBloomberg/leptonica/releases/download/${LEPTONICA_VERSION}/leptonica-${LEPTONICA_VERSION}.tar.gz"
 TIFF_URL="https://download.osgeo.org/libtiff/tiff-${TIFF_VERSION}.tar.gz"
 LIBJPEG_URL="https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_VERSION}/libjpeg-turbo-${LIBJPEG_VERSION}.tar.gz"
@@ -529,6 +533,11 @@ build_libjpeg() {
         extra_args=(-DWITH_SIMD=OFF)
     fi
 
+    local macos_deploy_args=()
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        macos_deploy_args=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
+    fi
+
     cmake -S "$source_dir" -B "$BUILD_ROOT/jpeg-build" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -537,7 +546,8 @@ build_libjpeg() {
         -DENABLE_STATIC=ON \
         -DWITH_TURBOJPEG=OFF \
         -DWITH_FUZZ=OFF \
-        ${extra_args[@]+"${extra_args[@]}"}
+        ${extra_args[@]+"${extra_args[@]}"} \
+        ${macos_deploy_args[@]+"${macos_deploy_args[@]}"}
     cmake --build "$BUILD_ROOT/jpeg-build" --parallel "$BUILD_JOBS"
     cmake --install "$BUILD_ROOT/jpeg-build"
 
@@ -580,6 +590,11 @@ build_libtiff() {
     local jpeg_library="$PREFIX/lib/libjpeg.a"
     local zlib_library="$PREFIX/lib/libz.a"
 
+    local macos_deploy_args=()
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        macos_deploy_args=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
+    fi
+
     cmake -S "$source_dir" -B "$BUILD_ROOT/tiff-build" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -600,7 +615,8 @@ build_libtiff() {
         -DZLIB_INCLUDE_DIR="$zlib_include" \
         -DZLIB_LIBRARY="$zlib_library" \
         -DJPEG_INCLUDE_DIR="$jpeg_include" \
-        -DJPEG_LIBRARY="$jpeg_library"
+        -DJPEG_LIBRARY="$jpeg_library" \
+        ${macos_deploy_args[@]+"${macos_deploy_args[@]}"}
     # The include directory the compile will actually use is worth reporting:
     # a header that is not found is otherwise reported by the compiler
     # without saying where it was looked for.
@@ -629,6 +645,15 @@ build_leptonica() {
     if [[ -d "$SYSROOT/usr/include" ]]; then
         extra_cflags=(-I"$SYSROOT/usr/include")
         extra_ldflags=(-L"$SYSROOT/lib")
+    fi
+
+    # macOS links every object against the deployment target of the SDK it
+    # was built with. Without this the compiler uses the SDK's own target,
+    # which on a current build machine is macOS 15, and the resulting
+    # library refuses to load on anything older.
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        extra_cflags=(-mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" "${extra_cflags[@]+"${extra_cflags[@]}"}")
+        extra_ldflags=("-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" "${extra_ldflags[@]+"${extra_ldflags[@]}"}")
     fi
 
     # Homebrew keeps its pkg-config files outside the default search path.
@@ -714,6 +739,11 @@ build_tesseract_static() {
         linker_flags="$linker_flags -static-libstdc++ -static-libgcc"
     fi
 
+    local macos_deploy_args=()
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        macos_deploy_args=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
+    fi
+
     cmake -S "$SOURCE_DIR" -B "$BUILD_ROOT/cmake" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$INSTALL_ROOT" \
@@ -723,7 +753,8 @@ build_tesseract_static() {
         -DDISABLE_CURL=ON \
         -DLeptonica_DIR="$PREFIX/lib/cmake/Leptonica" \
         -DCMAKE_PREFIX_PATH="$PREFIX" \
-        -DCMAKE_EXE_LINKER_FLAGS="$linker_flags"
+        -DCMAKE_EXE_LINKER_FLAGS="$linker_flags" \
+        ${macos_deploy_args[@]+"${macos_deploy_args[@]}"}
     cmake --build "$BUILD_ROOT/cmake" --parallel "$BUILD_JOBS"
     cmake --install "$BUILD_ROOT/cmake"
 
@@ -754,11 +785,21 @@ build_tesseract_system() {
         export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/opt/leptonica/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
     fi
 
+    # The Homebrew libraries are built for the current macOS release, and the
+    # Tesseract executable inherits their deployment target when it is linked
+    # against them. Setting the target here keeps the executable loadable on
+    # the older systems the installer claims to support.
+    local macos_deploy_args=()
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        macos_deploy_args=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
+    fi
+
     cmake \
         -S "$SOURCE_DIR" \
         -B "$BUILD_ROOT/cmake" \
         ${generator_args[@]+"${generator_args[@]}"} \
         ${prefix_args[@]+"${prefix_args[@]}"} \
+        ${macos_deploy_args[@]+"${macos_deploy_args[@]}"} \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$INSTALL_ROOT" \
         -DCMAKE_INSTALL_RPATH="$install_rpath" \

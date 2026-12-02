@@ -63,6 +63,14 @@ BUNDLE_ID="com.pdfstudio.app"
 PYTHON_MIN_MINOR=11
 TESSERACT_VERSION="5.5.1"
 
+# macOS deployment targets. These are the minimum versions the installer
+# promises to support. The binaries in the bundle are built with these targets
+# so they actually load on those systems.
+# x86_64: 10.15 (Catalina) - first Intel 64-bit only macOS
+# arm64:  11.0 (Big Sur)     - first Apple Silicon macOS
+MACOSX_DEPLOYMENT_TARGET_X86_64="10.15"
+MACOSX_DEPLOYMENT_TARGET_ARM64="11.0"
+
 DIST="$ROOT/dist"
 BUILD_ROOT="$ROOT/build/macos"
 PACKAGING="$ROOT/packaging"
@@ -98,6 +106,8 @@ Environment variables:
   PDFSTUDIO_PYTHON               Python interpreter to build the virtual
                                  environment with.
   BUILD_JOBS                    Parallel jobs for the Tesseract build.
+  PDFSTUDIO_MACOS_DEPLOYMENT_TARGET_X86_64  Deployment target for x86_64 (default: 10.15).
+  PDFSTUDIO_MACOS_DEPLOYMENT_TARGET_ARM64   Deployment target for arm64 (default: 11.0).
 EOF
 }
 
@@ -373,6 +383,24 @@ from python.org works) and make sure Rosetta 2 is installed:
     local version
     version="$(read_version "$arch" "$venv/bin/python")"
     [[ -n "$version" ]] || fail "could not determine the application version."
+
+    # Set the macOS deployment target for the Tesseract build. This controls
+    # the minimum macOS version the bundled Tesseract and its dependencies
+    # (Leptonica, libtiff, libjpeg) will load on. Without this they inherit
+    # the SDK's target (macOS 15 on current runners) and refuse to start on
+    # older systems.
+    local deploy_target
+    case "$arch" in
+        x86_64) deploy_target="${PDFSTUDIO_MACOS_DEPLOYMENT_TARGET_X86_64:-$MACOSX_DEPLOYMENT_TARGET_X86_64}" ;;
+        arm64) deploy_target="${PDFSTUDIO_MACOS_DEPLOYMENT_TARGET_ARM64:-$MACOSX_DEPLOYMENT_TARGET_ARM64}" ;;
+        *) deploy_target="${MACOSX_DEPLOYMENT_TARGET_X86_64}" ;;
+    esac
+    export PDFSTUDIO_MACOS_DEPLOYMENT_TARGET="$deploy_target"
+    # The Info.plist has to advertise the same minimum. It is written by the
+    # PyInstaller spec from this variable, so the bundle cannot claim to
+    # support a system it was not built for.
+    export PDFSTUDIO_MACOS_MINIMUM_SYSTEM_VERSION="$deploy_target"
+    log "macOS deployment target for $arch: $deploy_target"
 
     build_tesseract_for "$arch" "$(tesseract_stage_for "$arch")"
 

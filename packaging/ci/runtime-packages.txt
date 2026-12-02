@@ -8,14 +8,22 @@
 # own dependencies.
 #
 # This is the complete closure of the shared libraries the frozen bundle
-# uses. Every name exists in the Ubuntu 24.04 archive, and the list is
-# installed by the test job and by the Debian package job.
+# uses. Every name exists in both Ubuntu 24.04 (noble) and Ubuntu 22.04
+# (jammy) archives, though some package names changed in the t64 transition.
+# Lines with alternatives separated by "|" will install the first available
+# package.
 #
 # One entry per line. Lines that start with a # are comments.
+#
+# A line may name several packages separated by "|". The first one the
+# archive offers is installed, so the same file works on Ubuntu 22.04 and
+# 24.04. A group whose first name starts with "?" is optional: it is
+# installed when the archive has it and skipped when it does not. That
+# marks libraries that only exist in the newer release.
 
-libatk1.0-0t64
-libatk-bridge2.0-0t64
-libatspi2.0-0t64
+libatk1.0-0|libatk1.0-0t64
+libatk-bridge2.0-0|libatk-bridge2.0-0t64
+libatspi2.0-0
 libavahi-client3
 libavahi-common3
 libblkid1
@@ -42,14 +50,14 @@ libgcrypt20
 libgdk-pixbuf-2.0-0
 libgl1
 libglvnd0
-libglib2.0-0t64
+libglib2.0-0|libglib2.0-0t64
 libglx0
 libgmp10
 libgnutls30
 libgpg-error0
 libgraphite2-3
 libgssapi-krb5-2
-libgtk-3-0t64
+libgtk-3-0|libgtk-3-0t64
 libharfbuzz0b
 libhogweed6
 libice6
@@ -71,10 +79,10 @@ libpangocairo-1.0-0
 libpangoft2-1.0-0
 libpcre2-8-0
 libpixman-1-0
-libpng16-16t64
+libpng16-16|libpng16-16t64
 libreadline8
 libselinux1
-libsharpyuv0
+?libsharpyuv0
 libsm6
 libsqlite3-0
 libstdc++6
@@ -82,7 +90,7 @@ libsystemd0
 libtasn1-6
 libthai0
 libtinfo6
-libunistring5
+libunistring2|libunistring5
 libuuid1
 libwayland-client0
 libwayland-cursor0

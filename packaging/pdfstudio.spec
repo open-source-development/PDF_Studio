@@ -205,6 +205,20 @@ collection = COLLECT(
 )
 
 if sys.platform == "darwin":
+    # The minimum macOS version the bundle claims to support. The value has
+    # to match the deployment target of the binaries inside the bundle: a
+    # bundle that says 10.15 but ships a library built for macOS 15 fails to
+    # launch with "cannot be opened because the developer cannot be
+    # verified" or a dyld error, which looks like a broken download rather
+    # than an unsupported system.
+    #
+    # The build script exports the target for the architecture being built.
+    # A direct PyInstaller run without that variable uses 11.0, which is the
+    # oldest system that the current dependency wheels support.
+    MINIMUM_SYSTEM_VERSION = os.environ.get(
+        "PDFSTUDIO_MACOS_MINIMUM_SYSTEM_VERSION", "11.0"
+    )
+
     app = BUNDLE(
         collection,
         name=f"{APP_NAME}.app",
@@ -219,7 +233,7 @@ if sys.platform == "darwin":
             "CFBundleExecutable": "pdfstudio",
             "CFBundleIconFile": "pdfstudio.icns",
             "LSApplicationCategoryType": "public.app-category.productivity",
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": MINIMUM_SYSTEM_VERSION,
             "NSHighResolutionCapable": True,
             "CFBundleDocumentTypes": [
                 {
