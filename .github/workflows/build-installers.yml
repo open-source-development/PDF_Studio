@@ -72,7 +72,11 @@ jobs:
           # fail for the wrong reason.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils
-          python packaging/ci/install_runtime_packages.py
+          # The package list resolves the t64 transition names automatically,
+          # so the same file works on Ubuntu 22.04 and 24.04.
+          python packaging/ci/with_diagnostics.py \
+            "Installing the runtime libraries" \
+            python packaging/ci/install_runtime_packages.py
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -131,7 +135,9 @@ jobs:
             ninja-build patchelf pkg-config zlib1g-dev
           # Install the runtime libraries that the frozen bundle needs.
           # The package list resolves the t64 transition names automatically.
-          python packaging/ci/install_runtime_packages.py
+          python packaging/ci/with_diagnostics.py \
+            "Installing the runtime libraries" \
+            python packaging/ci/install_runtime_packages.py
       - name: Create virtual environment
         run: |
           python -m venv .venv

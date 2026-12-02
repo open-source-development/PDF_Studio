@@ -734,18 +734,38 @@ usually the first one that is missed - or produces a bundle that cannot
 resolve its own dependencies.
 
 `packaging/ci/runtime-packages.txt` is the single list of those packages. It
-is the complete closure of the shared libraries the frozen bundle uses, every
-name in it exists in the Ubuntu 24.04 archive, and both the `test` job and
-the `linux-deb` job install it:
+is the complete closure of the shared libraries the frozen bundle uses, and
+both the `test` job and the `linux-deb` job install it:
 
 ```bash
-sudo apt-get install -y --no-install-recommends \
-    $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt | tr '\n' ' ')
+python packaging/ci/install_runtime_packages.py
 ```
+
+The script, not `apt-get`, reads the file. A name on its own only works on
+one release: Ubuntu 24.04 moved a set of libraries to the `t64` names
+(`libglib2.0-0` became `libglib2.0-0t64`), while Ubuntu 22.04 still uses the
+old ones. Each line in the file therefore names the alternatives for one
+library, separated by `|`, and the script installs the first one the
+configured archive can actually install:
+
+```
+libglib2.0-0|libglib2.0-0t64
+```
+
+The check for "can actually install" is `apt-cache policy`, not
+`apt-cache show`. The old names survive in the 24.04 archive as transitional
+packages with no version of their own, so `apt-cache show` succeeds and prints
+nothing for them, while `apt-get install` refuses them with "Unable to
+locate package". `apt-cache policy` reports the candidate version, which is
+the question that matters. A line may also start with `?`, which marks a
+package as optional: it is installed when the archive has it and skipped when
+it does not.
 
 Adding a dependency to the application means adding the library it needs to
 that file as well, or the next build on a clean runner fails in a way that is
-hard to read.
+hard to read. When a library is renamed in a new Ubuntu release, add the new
+name as an alternative rather than replacing the old one, because the Linux
+bundle is built on 22.04 and has to run on 24.04 as well.
 
 The bundle check reads the dynamic section of every ELF file in the bundle with
 `objdump`, which is part of the `binutils` package; both jobs install it. A

@@ -70,6 +70,10 @@ write_checksums = _load(
 write_release_notes = _load(
     "pdfstudio_test_release_notes", PACKAGING / "write_release_notes.py"
 )
+install_runtime_packages = _load(
+    "pdfstudio_test_install_runtime_packages",
+    PACKAGING / "ci" / "install_runtime_packages.py",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1231,3 +1235,229 @@ def test_repository_screenshots_exist_and_have_the_right_size():
         assert path.is_file(), f"{name} is missing"
         with Image.open(path) as image:
             assert image.size == size, f"{name} is {image.size}, expected {size}"
+
+
+# Runtime package resolver
+# ---------------------------------------------------------------------------
+
+
+def test_runtime_packages_parse_reads_the_groups():
+    """The package list is a set of groups, one per line, alternatives
+    separated by ``|``, optional groups marked with ``?``.
+    """
+    import tempfile
+    from pathlib import Path
+
+    content = (
+        "liba\n"
+        "libb|libb-alt\n"
+        "?libc\n"
+        "?libd|libd-alt\n"
+        "# comment\n"
+        "\n"
+    )
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write(content)
+        path = Path(f.name)
+    try:
+        groups = install_runtime_packages.parse_packages(path)
+        assert groups == [
+            ["liba"],
+            ["libb", "libb-alt"],
+            ["?libc"],
+            ["?libd", "libd-alt"],
+        ]
+    finally:
+        path.unlink()
+
+
+def test_runtime_packages_parse_rejects_empty_lines():
+    """A line without a package name is an error."""
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write("liba\n|\nlibb\n")
+        path = Path(f.name)
+    try:
+        with pytest.raises(ValueError, match="the line has no package name"):
+            install_runtime_packages.parse_packages(path)
+    finally:
+        path.unlink()
+
+
+def test_runtime_packages_resolve_picks_first_available(monkeypatch):
+    """resolve() picks the first available package from each group."""
+    available = {"libb", "libd"}
+
+    def fake_available(name):
+        return name in available
+
+    monkeypatch.setattr(install_runtime_packages, "available", fake_available)
+
+    groups = [["liba"], ["libb", "libb-alt"], ["?libc"], ["?libd", "libd-alt"]]
+    chosen, missing = install_runtime_packages.resolve(groups)
+
+    assert chosen == ["libb", "libd"]
+    assert missing == [["liba"]]
+
+
+def test_runtime_packages_resolve_optional_groups_never_missing(monkeypatch):
+    """Optional groups are never an error when nothing is available."""
+    def fake_available(name):
+        return False
+
+    monkeypatch.setattr(install_runtime_packages, "available", fake_available)
+
+    groups = [["?libc", "?libc-alt"]]
+    chosen, missing = install_runtime_packages.resolve(groups)
+
+    assert chosen == []
+    assert missing == []
+
+
+def test_runtime_packages_available_uses_policy_not_show(monkeypatch):
+    """available() uses apt-cache policy, not apt-cache show.
+
+    In the Ubuntu 24.04 t64 transition the old names survive as transitional
+    packages with no version of their own. apt-cache show succeeds and prints
+    nothing for them, while apt-cache policy reports Candidate: (none), and
+    the latter is the question that actually determines installability.
+    """
+    import subprocess
+
+    # A transitional package: apt-cache show succeeds (rc=0) but prints
+    # nothing, while apt-cache policy reports Candidate: (none).
+    def fake_run_show(args, **kwargs):
+        if args[:2] == ["apt-cache", "show"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[:2] == ["apt-cache", "policy"]:
+            return subprocess.CompletedProcess(
+                args, 0,
+                "libtrans:\n  Installed: (none)\n  Candidate: (none)\n  Version table:\n",
+                "",
+            )
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def fake_run_policy(args, **kwargs):
+        if args[:2] == ["apt-cache", "show"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[:2] == ["apt-cache", "policy"]:
+            return subprocess.CompletedProcess(
+                args, 0,
+                "libtrans:\n  Installed: (none)\n  Candidate: 1.0\n  Version table:\n",
+                "",
+            )
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    # Transitional: show succeeds but empty stdout; policy says (none).
+    # The old available() would return True; the new one returns False.
+    monkeypatch.setattr(subprocess, "run", fake_run_show)
+    assert install_runtime_packages.available("libtrans") is False
+
+    # Installable: policy says a version exists.
+    monkeypatch.setattr(subprocess, "run", fake_run_policy)
+    assert install_runtime_packages.available("libtrans") is True
+
+
+def test_runtime_packages_list_contains_required_groups():
+    """The runtime-packages.txt file has the right structure and includes
+    the t64 alternatives for the packages that changed names.
+    """
+    path = PACKAGING / "ci" / "runtime-packages.txt"
+    content = path.read_text()
+    groups = install_runtime_packages.parse_packages(path)
+
+    # Every group must have at least one name.
+    assert all(len(g) >= 1 for g in groups)
+
+    # The six packages that gained t64 names in noble must list both.
+    t64_pairs = {
+        "libatk1.0-0": "libatk1.0-0t64",
+        "libatk-bridge2.0-0": "libatk-bridge2.0-0t64",
+        "libatspi2.0-0": "libatspi2.0-0t64",
+        "libcups2": "libcups2t64",
+        "libglib2.0-0": "libglib2.0-0t64",
+        "libgnutls30": "libgnutls30t64",
+        "libgtk-3-0": "libgtk-3-0t64",
+        "libhogweed6": "libhogweed6t64",
+        "libnettle8": "libnettle8t64",
+        "libpng16-16": "libpng16-16t64",
+        "libreadline8": "libreadline8t64",
+        "libunistring2": "libunistring5",  # special case: different name
+    }
+    for old, new in t64_pairs.items():
+        found = False
+        for g in groups:
+            names = [n.lstrip("?") for n in g]
+            if old in names and new in names:
+                # The old name should come first so 22.04 picks it.
+                assert names.index(old) < names.index(new), (
+                    f"{old} must be before {new} in the group {g}"
+                )
+                found = True
+                break
+        assert found, f"missing t64 pair {old} | {new} in {content}"
+
+    # libsharpyuv0 is optional (only in noble).
+    assert any(g == ["?libsharpyuv0"] for g in groups)
+
+
+def test_runtime_packages_self_healing_update(monkeypatch, tmp_path):
+    """A package list that cannot be resolved is refreshed and tried again.
+
+    A cache that has never been updated makes every package look absent, so
+    a resolution that fails for that reason is not a resolution that failed:
+    the archive simply was not read yet.
+    """
+    packages = tmp_path / "packages.txt"
+    packages.write_text("liba\nlibb|libb-alt\n")
+
+    calls = {"available": 0, "update": 0, "install": 0}
+
+    def fake_available(name):
+        calls["available"] += 1
+        # Before the update nothing is available; after it everything is.
+        return calls["update"] > 0
+
+    def fake_update():
+        calls["update"] += 1
+        return True
+
+    def fake_install(packages):
+        calls["install"] += 1
+        return 0
+
+    monkeypatch.setattr(install_runtime_packages, "available", fake_available)
+    monkeypatch.setattr(install_runtime_packages, "update", fake_update)
+    monkeypatch.setattr(install_runtime_packages, "install", fake_install)
+
+    assert install_runtime_packages.main(["--packages-file", str(packages)]) == 0
+
+    assert calls["update"] == 1
+    assert calls["install"] == 1
+
+
+def test_runtime_packages_no_update_skips_the_refresh(monkeypatch, tmp_path):
+    """--no-update reports the missing names instead of refreshing."""
+    packages = tmp_path / "packages.txt"
+    packages.write_text("liba\n")
+
+    calls = {"update": 0}
+
+    monkeypatch.setattr(install_runtime_packages, "available", lambda name: False)
+
+    def fake_update():
+        calls["update"] += 1
+        return True
+
+    monkeypatch.setattr(install_runtime_packages, "update", fake_update)
+
+    assert (
+        install_runtime_packages.main(
+            ["--packages-file", str(packages), "--no-update"]
+        )
+        == 1
+    )
+    assert calls["update"] == 0
+

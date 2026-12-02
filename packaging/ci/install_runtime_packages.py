@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -76,14 +77,29 @@ def parse_packages(path: Path) -> list[list[str]]:
 
 
 def available(name: str) -> bool:
-    """Whether the configured archive offers a package."""
+    """Whether the configured archive offers an installable *name*.
+
+    ``apt-cache show`` is not enough for this question. In the t64
+    transition the old package names stayed in the cache as transitional
+    packages with no version of their own, so ``apt-cache show`` succeeds
+    and prints nothing for them. They cannot be installed, though, and
+    asking for one by name fails the whole transaction with "Unable to
+    locate package". ``apt-cache policy`` answers the question that
+    actually matters: does the package have a candidate version.
+    """
     result = subprocess.run(
-        ["apt-cache", "show", name],
+        ["apt-cache", "policy", name],
         capture_output=True,
         text=True,
         check=False,
     )
-    return result.returncode == 0 and bool(result.stdout.strip())
+    if result.returncode != 0:
+        return False
+    match = re.search(r"^\s*Candidate:\s*(\S+)\s*$", result.stdout, re.MULTILINE)
+    if match is None:
+        return False
+    candidate = match.group(1)
+    return candidate not in ("(none)", "")
 
 
 def resolve(groups: list[list[str]]) -> tuple[list[str], list[list[str]]]:
@@ -91,20 +107,37 @@ def resolve(groups: list[list[str]]) -> tuple[list[str], list[list[str]]]:
     chosen: list[str] = []
     missing: list[list[str]] = []
     for names in groups:
-        for name in names:
-            if name.startswith("?"):
-                # An optional group is never an error: the library it names
-                # only exists on the newer releases.
-                name = name[1:]
-                if available(name):
-                    chosen.append(name)
-                break
+        # A group whose first name starts with "?" is optional: it is
+        # installed when the archive offers it and skipped when it does not.
+        # Some libraries only exist on the newer releases - ``libsharpyuv0``
+        # arrived with the libwebp 1.5 in Ubuntu 24.04 - and the release
+        # that predates them does not need them.
+        optional = names[0].startswith("?")
+        candidates = [name[1:] if name.startswith("?") else name for name in names]
+        for name in candidates:
             if available(name):
                 chosen.append(name)
                 break
         else:
-            missing.append(names)
+            if not optional:
+                missing.append(names)
     return chosen, missing
+
+
+def update() -> bool:
+    """Refresh the package lists.
+
+    A cache that has never been updated makes every package look absent, so
+    a resolution that fails for that reason is not a resolution that failed:
+    the archive simply was not read yet. Updating once and trying again
+    tells the two apart.
+    """
+    command = ["apt-get", "update"]
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        command = ["sudo", *command]
+    print("==> Refreshing the package lists", file=sys.stderr)
+    result = subprocess.run(command, check=False)
+    return result.returncode == 0
 
 
 def install(packages: list[str]) -> int:
@@ -142,6 +175,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the resolved package names and exit without installing",
     )
+    parser.add_argument(
+        "--no-update",
+        action="store_true",
+        help="do not refresh the package lists when a name cannot be resolved",
+    )
     args = parser.parse_args(argv)
 
     if not args.packages_file.is_file():
@@ -150,6 +188,12 @@ def main(argv: list[str] | None = None) -> int:
 
     groups = parse_packages(args.packages_file)
     chosen, missing = resolve(groups)
+
+    if missing and not args.no_update:
+        # A package that cannot be resolved is usually a package list that
+        # has not been read yet. Refresh it once and try again.
+        if update():
+            chosen, missing = resolve(groups)
 
     for name in chosen:
         print(name)

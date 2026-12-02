@@ -55,9 +55,9 @@ jobs:
           # The list is the same one the release build uses, so the suite
           # runs against the libraries the installers are built against.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
-              | tr '\n' ' ')
+          python packaging/ci/with_diagnostics.py \
+            "Installing the runtime libraries" \
+            python packaging/ci/install_runtime_packages.py
       - name: Licence headers
         run: python scripts/apply_license_headers.py --check
       - name: Static checks
@@ -107,9 +107,9 @@ jobs:
           # are rendered against the libraries the installers are built
           # against.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            $(grep -v '^[[:space:]]*#' packaging/ci/runtime-packages.txt \
-              | tr '\n' ' ')
+          python packaging/ci/with_diagnostics.py \
+            "Installing the runtime libraries" \
+            python packaging/ci/install_runtime_packages.py
       - name: Capture the screenshots
         run: python scripts/capture_screenshots.py --out-dir "$RUNNER_TEMP/shots"
       - name: The screenshots in the repository are complete
