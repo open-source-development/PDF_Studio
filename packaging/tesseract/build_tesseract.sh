@@ -279,8 +279,45 @@ install_dependencies() {
             # Only the tools that build the source are installed. They are
             # programs that run on the build machine and are never part of
             # the bundle, so their version does not matter.
-            log "Installing the macOS build tools with Homebrew"
-            brew install autoconf automake libtool pkg-config
+            #
+            # The runner image already carries all of them, so the package
+            # manager is only asked for the ones that are really missing.
+            # A build that depends on a download it does not need is a
+            # build that fails when the network is slow.
+            #
+            # The check and the formula do not always have the same name.
+            # macOS ships a program called "libtool" that is not the GNU
+            # libtool, so its presence says nothing about the build; the
+            # command the autotools build actually runs is "libtoolize",
+            # and it lives in the formula "libtool".
+            local missing_formulas=()
+            have autoconf || missing_formulas+=(autoconf)
+            have automake || missing_formulas+=(automake)
+            have libtoolize || missing_formulas+=(libtool)
+            have pkg-config || missing_formulas+=(pkg-config)
+            if [[ ${#missing_formulas[@]} -gt 0 ]]; then
+                log "Installing the macOS build tools with Homebrew: ${missing_formulas[*]}"
+                brew install "${missing_formulas[@]}"
+            else
+                log "The macOS build tools are already installed"
+            fi
+
+            # Homebrew installs the commands of its libtool under a "g"
+            # prefix on macOS, because the system already has a program with
+            # the same name, and it only offers the normal names in a
+            # directory that is not on the path. The autotools build looks
+            # for "libtoolize" there, so that directory has to be added.
+            local gnubin
+            gnubin="$(brew --prefix libtool 2>/dev/null || true)/libexec/gnubin"
+            if [[ -d "$gnubin" ]]; then
+                case ":$PATH:" in
+                    *":$gnubin:"*) ;;
+                    *)
+                        PATH="$gnubin:$PATH"
+                        export PATH
+                        ;;
+                esac
+            fi
             return
         fi
         log "Installing macOS build dependencies with Homebrew"
@@ -849,8 +886,12 @@ build_leptonica() {
     (
         cd "$source_dir"
         export PKG_CONFIG_PATH="$pkg_config_path:${PKG_CONFIG_PATH:-}"
-        export CPPFLAGS="-I$PREFIX/include ${extra_cflags[@]+\"${extra_cflags[@]}\"}"
-        export LDFLAGS="-L$PREFIX/lib ${extra_ldflags[@]+\"${extra_ldflags[@]}\"}"
+        # The extra flags are joined with a space instead of being expanded
+        # as an array: an array cannot be embedded in a string without
+        # either losing the individual flags or adding quote characters to
+        # them, and a quote character in a compiler flag is a syntax error.
+        export CPPFLAGS="-I$PREFIX/include ${extra_cflags[@]+${extra_cflags[*]}}"
+        export LDFLAGS="-L$PREFIX/lib ${extra_ldflags[@]+${extra_ldflags[*]}}"
         export LIBPNG_CFLAGS="$libpng_cflags"
         export LIBPNG_LIBS="$libpng_libs"
         export ZLIB_CFLAGS="$zlib_cflags"
@@ -863,12 +904,9 @@ build_leptonica() {
             --prefix="$PREFIX" \
             --enable-static \
             --disable-shared \
-            --with-libtiff \
-            --with-jpeg \
-            --with-zlib \
             --without-libwebp \
             --without-giflib \
-            --without-libopenjp2
+            --without-libopenjpeg
     ) || fail "Leptonica configure failed"
 
     # Only the library is needed. The optional command line utilities in

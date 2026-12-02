@@ -1712,6 +1712,47 @@ def test_tesseract_static_build_avoids_the_homebrew_openmp_runtime():
     )
 
 
+def test_tesseract_static_build_only_asks_for_the_missing_build_tools():
+    """The static macOS build needs a few build tools, and the runner image
+    already has all of them.
+
+    Asking the package manager for tools that are already installed turns a
+    local build into a network build, and a build that fails because a
+    download was slow is a build that fails for no reason at all. The
+    package manager is therefore only asked for the tools that are really
+    missing, and it is never asked for a library.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+    assert "missing_formulas+=(" in script, (
+        "the build tools are installed unconditionally"
+    )
+    assert 'brew install "${missing_formulas[@]}"' in script
+    # A library formula would link a Homebrew library into the bundle.
+    for formula in ("leptonica", "libarchive", "libpng", "zlib", "libtiff"):
+        assert f"brew install {formula}" not in script, (
+            f"the static build installs the Homebrew formula {formula}"
+        )
+
+
+def test_tesseract_static_build_finds_the_gnu_libtool():
+    """macOS ships a program called "libtool" that is not the GNU libtool.
+
+    The autotools build runs "libtoolize", so the presence of the system
+    program says nothing about the build. Homebrew installs the commands of
+    its libtool under a "g" prefix on macOS and only offers the normal
+    names in a directory that is not on the path, so that directory has to
+    be added before the build starts.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+    assert "have libtoolize || missing_formulas+=(libtool)" in script, (
+        "the build looks for the system libtool instead of the GNU one"
+    )
+    assert "libexec/gnubin" in script, (
+        "the directory with the GNU libtool commands is not added to the path"
+    )
+    assert 'export PATH' in script
+
+
 def test_tesseract_stage_check_inspects_every_macho_file():
     """The deployment target check has to walk the whole stage.
 
@@ -1729,6 +1770,50 @@ def test_tesseract_stage_check_inspects_every_macho_file():
     assert 'otool -l "$stage_binary"' in script, (
         "the stage check does not inspect the deployment target of every file"
     )
+
+
+def test_tesseract_script_passes_the_compiler_flags_as_separate_words():
+    """The flags of the Leptonica build have to reach the compiler as
+    separate arguments.
+
+    An array cannot be embedded in a string without either losing the
+    individual flags or adding quote characters to them, and a quote
+    character in a compiler flag is a syntax error. Only macOS runs into
+    this, because only macOS adds the deployment target to the flags, so
+    a Linux build never notices the mistake.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+    exports = [
+        line.strip()
+        for line in script.splitlines()
+        if line.strip().startswith("export CPPFLAGS=")
+        or line.strip().startswith("export LDFLAGS=")
+    ]
+    assert exports, "the Leptonica build does not export its compiler flags"
+
+    program = "\n".join(
+        [
+            "PREFIX=/opt/prefix",
+            "extra_cflags=(-mmacosx-version-min=10.15)",
+            "extra_ldflags=(-mmacosx-version-min=10.15)",
+            *exports,
+            'printf "%s\\n" "$CPPFLAGS"',
+            'printf "%s\\n" "$LDFLAGS"',
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", program],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = result.stdout.splitlines()
+    assert len(lines) == 2, lines
+    for line in lines:
+        assert '"' not in line, f"the compiler flags carry a quote: {line}"
+        assert "-mmacosx-version-min=10.15" in line, (
+            f"the deployment target is missing from the flags: {line}"
+        )
 
 
 def _spec_function(name: str):
