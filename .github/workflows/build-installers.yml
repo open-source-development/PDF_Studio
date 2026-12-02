@@ -25,6 +25,11 @@ on:
         required: true
         default: "v0.1.1"
         type: string
+      supersede:
+        description: "Release tag to retire once the new one is published (e.g. v0.1.0). Leave empty to keep it."
+        required: false
+        default: ""
+        type: string
   push:
     tags:
       - "v*"
@@ -730,6 +735,54 @@ jobs:
             dist/RELEASE.txt
           fail_on_unmatched_files: false
           body_path: dist/RELEASE.txt
+
+  retire-release:
+    # Retires a superseded release once the new one exists.
+    #
+    # The published v0.1.0 installers contain a Homebrew library that
+    # requires macOS 15, so the arm64 bundle of that release does not start
+    # on anything older. The release and its assets are therefore deleted
+    # once the corrected release is published.
+    #
+    # The tag itself is kept: it is part of the history, and the commit it
+    # points at stays reachable.
+    #
+    # The job only runs on a manual run that names the release to retire.
+    # On a tag push the input is empty, and the job does nothing.
+    needs: [release]
+    if: >-
+      ${{ always()
+          && needs.release.result == 'success'
+          && github.event_name == 'workflow_dispatch'
+          && inputs.supersede != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Deleting a release writes to the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete the superseded release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          superseded="${{ inputs.supersede }}"
+          if [[ -z "$superseded" ]]; then
+            echo "No release was named for retirement."
+            exit 0
+          fi
+          if ! gh release view "$superseded" >/dev/null 2>&1; then
+            echo "The release $superseded does not exist."
+            echo "There is nothing to retire."
+            exit 0
+          fi
+          echo "Retiring the release $superseded"
+          # The tag is deliberately kept: only the release and its assets
+          # go away.
+          gh release delete "$superseded" --yes
+          echo "The release $superseded is retired."
 
   publish-macos:
     # Adds the native macOS installers to the release that was already

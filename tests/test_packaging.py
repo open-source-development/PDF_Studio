@@ -2208,6 +2208,54 @@ def test_the_universal2_merge_does_not_wait_for_an_apple_silicon_runner():
     assert job["runs-on"] == "macos-15-intel"
 
 
+def test_the_superseded_release_is_retired_only_on_request():
+    """The workflow must be able to retire a superseded release.
+
+    The published v0.1.0 installers contain a library that requires macOS
+    15, so the arm64 bundle of that release does not start on anything
+    older. The release and its assets have to go once the corrected
+    release exists.
+
+    The retirement must be an explicit act: the job may only run on a
+    manual run that names the release to retire. A tag push carries no
+    such input, and an empty input must never delete anything.
+    """
+    workflow = _workflow()
+    jobs = workflow["jobs"]
+    assert "retire-release" in jobs, (
+        "the workflow has to be able to retire a superseded release"
+    )
+    job = jobs["retire-release"]
+
+    condition = job.get("if", "")
+    assert "github.event_name == 'workflow_dispatch'" in condition, (
+        "the retirement must only happen on a manual run"
+    )
+    assert "inputs.supersede != ''" in condition, (
+        "the retirement must only happen when a release is named"
+    )
+    assert job.get("permissions", {}).get("contents") == "write"
+
+    script = "".join(step.get("run", "") for step in job["steps"])
+    assert "gh release delete" in script
+    # The tag is part of the history and has to survive; only the release
+    # and its assets are deleted.
+    assert "--cleanup-tag" not in script, (
+        "the tag of the retired release must not be deleted"
+    )
+
+
+def test_the_workflow_offers_a_supersede_input():
+    """The manual run has to offer the release to retire as an input."""
+    workflow = _workflow()
+    # PyYAML reads the "on" key of a workflow as the boolean True.
+    triggers = workflow.get("on", workflow.get(True))
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert "supersede" in inputs
+    assert inputs["supersede"].get("default") == ""
+    assert inputs["supersede"].get("required") is False
+
+
 def _spec_function(name: str):
     """Load a single function out of the PyInstaller spec file.
 
