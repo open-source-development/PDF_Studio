@@ -57,17 +57,10 @@ from macho import slice_deployment_targets  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-
-def read_base_dependencies() -> list[str]:
-    """Parse the raw dependency list from pyproject.toml."""
-    try:
-        import tomllib  # Python 3.11+
-    except ModuleNotFoundError:
-        import tomli as tomllib  # type: ignore[no-redef]
-
-    with open(PROJECT_ROOT / "pyproject.toml", "rb") as fh:
-        data = tomllib.load(fh)
-    return data["project"]["dependencies"]
+# The base dependency list is read from pyproject.toml. The function lives in
+# dependency_floor.py so that the build script, this check and the
+# requirements generator all read the same list.
+read_base_dependencies = dependency_floor.read_base_dependencies
 
 
 def pip_download(requirements: list[str], platform_tag: str,

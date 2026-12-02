@@ -191,13 +191,28 @@ def iter_archs() -> list[str]:
     return list(FLOORS.keys())
 
 
+def read_base_dependencies() -> list[str]:
+    """Parse the raw dependency list from pyproject.toml."""
+    try:
+        import tomllib  # Python 3.11+
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    from pathlib import Path
+
+    project_root = Path(__file__).resolve().parents[2]
+    with open(project_root / "pyproject.toml", "rb") as fh:
+        data = tomllib.load(fh)
+    return data["project"]["dependencies"]
+
+
 if __name__ == "__main__":
     import json
     import sys
 
     # Allow: python -m packaging.macos.dependency_floor x86_64
     # to pretty-print the floor for one arch, or no args for all.
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("--"):
         arch = sys.argv[1]
         floor = get_floor(arch)
         print(json.dumps({
@@ -208,6 +223,14 @@ if __name__ == "__main__":
             "abi": floor.abi,
             "overrides": floor.overrides,
         }, indent=2))
+    elif len(sys.argv) > 1 and sys.argv[1] == "--python-version":
+        arch = sys.argv[2]
+        floor = get_floor(arch)
+        print(floor.python_version)
+    elif len(sys.argv) > 1 and sys.argv[1] == "--minimum-system":
+        arch = sys.argv[2]
+        floor = get_floor(arch)
+        print(floor.minimum_system)
     else:
         print(json.dumps({k: {
             "minimum_system": v.minimum_system,

@@ -90,10 +90,12 @@ def main(argv: list[str]) -> int:
 
     if status != 0:
         body = "".join(tail)[-TAIL_BYTES:]
+        # Write the error annotation to STDOUT so GitHub Actions parses it.
+        # Stderr is also printed above for the step log, but annotations
+        # are only read from stdout.
         print(
             f"::error title={escape(title)} failed "
-            f"(exit {status})::{escape(body)}",
-            file=sys.stderr,
+            f"(exit {status})::{escape(body)}"
         )
 
     return status

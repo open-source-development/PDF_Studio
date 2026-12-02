@@ -195,6 +195,34 @@ run_for() {
     esac
 }
 
+# The Python version an architecture's bundle has to be built with. The
+# floor specification (packaging/macos/dependency_floor.py) is the single
+# source of truth: PySide6 6.4.3, the last release that still runs on
+# Catalina, requires Python <3.12, so the Intel bundle has to be built with
+# Python 3.11.
+python_version_for_arch() {
+    local arch="$1"
+    local python
+    # The floor module is pure standard library, so the interpreter that
+    # asks the question does not have to be the one that answers it. The
+    # system python3 is used so the question can be asked before the
+    # project's own virtual environment exists.
+    for python in "${PYTHON_OVERRIDE:-}" python3 /usr/bin/python3; do
+        [[ -n "$python" ]] || continue
+        local resolved
+        resolved="$(command -v "$python" 2>/dev/null || true)"
+        [[ -n "$resolved" ]] || continue
+        local version
+        version="$("$resolved" "$PACKAGING/macos/dependency_floor.py" \
+            --python-version "$arch" 2>/dev/null || true)"
+        if [[ -n "$version" ]]; then
+            printf '%s' "$version"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Find a Python interpreter that runs natively under the requested
 # architecture. A universal2 interpreter is usable for both.
 find_python_for() {
@@ -223,14 +251,15 @@ find_python_for() {
         # built with 3.12 or newer. When the floor module cannot be imported,
         # fall back to accepting any suitably new Python.
         if [[ -n "$want_version" ]]; then
-            version="$(run_for "$arch" "$resolved" -c 'import sys;print(sys.version_info[:2])' 2>/dev/null || true)"
-            [[ "$version" == "($want_version,)" ]] || continue
+            version="$(run_for "$arch" "$resolved" -c 'import sys;print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+            [[ "$version" == "$want_version" ]] || continue
         fi
         printf '%s' "$resolved"
         return 0
     done
     return 1
 }
+
 
 read_version() {
     local arch="$1"
@@ -272,7 +301,15 @@ create_venv() {
     if [[ -x "$venv/bin/python" ]]; then
         local existing
         existing="$(run_for "$arch" "$venv/bin/python" -c 'import platform;print(platform.machine())' 2>/dev/null || true)"
-        if [[ "$existing" == "$arch" ]]; then
+        # The Python version matters as much as the architecture: the Intel
+        # bundle has to be built with Python 3.11, because PySide6 6.4.3 -
+        # the last release that still runs on Catalina - does not support
+        # Python 3.12. A virtual environment with the wrong interpreter is
+        # rebuilt rather than reused.
+        local existing_version want_version
+        existing_version="$(run_for "$arch" "$venv/bin/python" -c 'import sys;print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+        want_version="$(python_version_for_arch "$arch" || true)"
+        if [[ "$existing" == "$arch" && ( -z "$want_version" || "$existing_version" == "$want_version" ) ]]; then
             log "Reusing the virtual environment at $venv"
             return 0
         fi
@@ -281,7 +318,11 @@ create_venv() {
         # path is derived from the script location.
         case "$(basename "$venv")" in
             .venv|.venv-macos-*)
-                log "The virtual environment at $venv is for $existing, not $arch; rebuilding it."
+                if [[ "$existing" != "$arch" ]]; then
+                    log "The virtual environment at $venv is for $existing, not $arch; rebuilding it."
+                else
+                    log "The virtual environment at $venv uses Python $existing_version, not $want_version; rebuilding it."
+                fi
                 rm -rf "$venv"
                 ;;
             *)
@@ -309,7 +350,11 @@ install_build_dependencies() {
     # verified by packaging/macos/check_dependency_floor.py on Linux in CI,
     # so the floor is checked before the macOS build jobs ever run.
     local requirements_file="$BUILD_ROOT/requirements-$arch.txt"
-    python "$PACKAGING/macos/get_macos_requirements.py" "$arch" > "$requirements_file"
+    mkdir -p "$BUILD_ROOT"
+    run_for "$arch" "$venv/bin/python" "$PACKAGING/macos/get_macos_requirements.py" \
+        "$arch" > "$requirements_file"
+    [[ -s "$requirements_file" ]] || fail \
+        "the requirements for $arch are empty; the dependency floor could not be resolved."
     # The project itself is installed with --no-deps: its runtime dependencies
     # are exactly the resolved floor requirements above, so nothing else may
     # be pulled in and lift a wheel's deployment target above the floor.

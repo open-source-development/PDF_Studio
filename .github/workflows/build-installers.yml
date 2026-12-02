@@ -127,17 +127,17 @@ jobs:
           # resolution cannot produce a self-contained bundle. They are
           # installed here rather than fetched from the archive one package
           # at a time, which is far slower and can silently drift.
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            autoconf automake binutils build-essential ca-certificates cmake \
-            curl fakeroot dpkg-dev libarchive-dev libicu-dev \
-            libjpeg-dev libjpeg-turbo8-dev libpng-dev libtool \
-            ninja-build patchelf pkg-config zlib1g-dev
-          # Install the runtime libraries that the frozen bundle needs.
-          # The package list resolves the t64 transition names automatically.
-          python packaging/ci/with_diagnostics.py \
-            "Installing the runtime libraries" \
-            python packaging/ci/install_runtime_packages.py
+          #
+          # The whole step runs through with_diagnostics.py, so a failure
+          # publishes the reason as an error annotation that can be read
+          # with the public API instead of a log that needs an account.
+          #
+          # python3 is used rather than python because the container always
+          # has it, whether or not the setup-python step above managed to
+          # put a pinned interpreter first on the PATH.
+          python3 packaging/ci/with_diagnostics.py \
+            "Installing the build dependencies" \
+            bash packaging/ci/install_build_dependencies.sh
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -453,7 +453,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -526,7 +526,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
       - name: Create virtual environment
         run: |
           python -m venv .venv
@@ -603,7 +603,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          # The merge job still reads the version from a virtual environment,
+          # and the build script insists on the floor's Python version.
+          python-version: "3.11"
       - name: Download the Apple Silicon bundle
         uses: actions/download-artifact@v4
         with:

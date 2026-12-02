@@ -1012,9 +1012,10 @@ def _fake_macos_tools(tmp_path: Path, host_arch: str = "arm64") -> Path:
 def _fake_python(bin_dir: Path, reports_arch: str) -> Path:
     """Create a stand-in Python that reports one fixed architecture.
 
-    It answers only the two queries the build script makes before it starts
-    a real build: the architecture of the interpreter and the application
-    version.
+    It answers only the queries the build script makes before it starts
+    a real build: the architecture of the interpreter, the application
+    version, the Python version (for the floor check), and the floor's
+    minimum Python version for an architecture.
     """
 
     python = bin_dir / "python3"
@@ -1026,6 +1027,10 @@ def _fake_python(bin_dir: Path, reports_arch: str) -> Path:
         f'    echo "{reports_arch}"; exit 0 ;;\n'
         "  *__version__*)\n"
         '    echo "0.1.0"; exit 0 ;;\n'
+        "  *sys.version_info[:2]*|*sys.version_info*)\n"
+        '    echo "3.11"; exit 0 ;;\n'
+        "  *--python-version*)\n"
+        '    echo "3.11"; exit 0 ;;\n'
         "esac\n"
         "if [[ \"$args\" == *\"-m venv\"* ]]; then\n"
         "  target=\"${args##*-m venv }\"\n"
@@ -1460,4 +1465,107 @@ def test_runtime_packages_no_update_skips_the_refresh(monkeypatch, tmp_path):
         == 1
     )
     assert calls["update"] == 0
+
+
+# macOS build regression
+# ---------------------------------------------------------------------------
+
+
+def test_macos_dependency_floor_cli_prints_python_version():
+    """dependency_floor.py --python-version prints the floor version for each
+    architecture. The build script reads this to pick the right interpreter.
+    """
+    import subprocess
+
+    for arch, expected in (("x86_64", "3.11"), ("arm64", "3.11")):
+        result = subprocess.run(
+            [sys.executable, str(PACKAGING / "macos" / "dependency_floor.py"),
+             "--python-version", arch],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected, (
+            f"{arch}: expected {expected}, got {result.stdout!r}"
+        )
+
+
+def test_macos_dependency_floor_read_base_dependencies_matches_pyproject():
+    """read_base_dependencies() must return exactly pyproject.toml's
+    dependencies. The build script and the floor check read the same list,
+    so a typo here would silently install the wrong pinned versions.
+    """
+    dependency_floor = _load(
+        "pdfstudio_test_dependency_floor",
+        PACKAGING / "macos" / "dependency_floor.py",
+    )
+
+    base = dependency_floor.read_base_dependencies()
+
+    import tomllib
+
+    with open(ROOT / "pyproject.toml", "rb") as fh:
+        expected = tomllib.load(fh)["project"]["dependencies"]
+
+    assert base == expected
+
+
+def test_macos_get_macos_requirements_runs_for_each_arch():
+    """get_macos_requirements.py must run without an ImportError for each
+    architecture. It imports dependency_floor from its own directory, so the
+    import path must resolve regardless of the current working directory.
+    """
+    import subprocess
+
+    for arch in ("x86_64", "arm64"):
+        result = subprocess.run(
+            [sys.executable, str(PACKAGING / "macos" / "get_macos_requirements.py"),
+             arch],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, (
+            f"{arch}: {result.stderr}\n{result.stdout}"
+        )
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        assert len(lines) > 0, f"{arch}: produced no requirements"
+
+
+def test_macos_build_script_defines_python_version_for_arch():
+    """build_macos.sh must define python_version_for_arch; otherwise find_python_for
+    calls an undefined function and every macOS build fails immediately.
+    """
+    script = (PACKAGING / "macos" / "build_macos.sh").read_text()
+    assert "python_version_for_arch()" in script, "function definition missing"
+    assert "python_version_for_arch " in script or "python_version_for_arch()" in script
+
+
+def test_macos_build_script_creates_build_directory_before_requirements():
+    """build_macos.sh must mkdir $BUILD_ROOT before writing the requirements
+    file, otherwise "No such file or directory" stops the build.
+    """
+    script = (PACKAGING / "macos" / "build_macos.sh").read_text()
+    mkdir_line = 'mkdir -p "$BUILD_ROOT"'
+    req_line = 'run_for "$arch" "$venv/bin/python" "$PACKAGING/macos/get_macos_requirements.py"'
+    mkdir_index = script.index(mkdir_line)
+    req_index = script.index(req_line)
+    assert mkdir_index < req_index
+
+
+def test_macos_workflow_jobs_use_python_3_11():
+    """The macOS jobs must build with Python 3.11 because PySide6 6.4.3,
+    the last release that still runs on macOS 10.15, requires Python <3.12.
+    """
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "build-installers.yml").read_text()
+    )
+    for job_name in ("macos-arm64", "macos-x64", "macos-universal2"):
+        job = workflow["jobs"][job_name]
+        setup_python = None
+        for step in job["steps"]:
+            if step.get("uses") == "actions/setup-python@v5":
+                setup_python = step["with"]["python-version"]
+        assert setup_python == "3.11", (
+            f"{job_name} uses Python {setup_python}, expected 3.11"
+        )
 
