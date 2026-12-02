@@ -164,6 +164,21 @@ Their notices are in THIRD_PARTY_NOTICES and their per-component obligations
 are listed in docs/THIRD_PARTY_INVENTORY.md.
 """
 
+REQUIREMENTS_SECTION = """\
+Requirements
+------------
+  Linux     glibc 2.35 or newer - Ubuntu 22.04 and 24.04, Debian 12 and
+            newer. Everything else the application needs is inside the
+            bundle.
+  Windows   64-bit Windows 10 (build 17763 or newer) and Windows 11.
+  macOS     11.0 (Big Sur) or newer on Apple Silicon, 10.15 (Catalina) or
+            newer on Intel.
+
+Every binary in a bundle is checked against the minimum version for its
+platform before the installer is written, so a build that would need a newer
+system than the one listed above fails instead of shipping.
+"""
+
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -273,6 +288,8 @@ def build_release_notes(dist: Path, version: str) -> str:
     lines.append("Verify a download with:")
     lines.append("  sha256sum -c SHA256SUMS")
     lines.append("")
+
+    lines.append(REQUIREMENTS_SECTION)
 
     lines.append(LICENCE_SECTION)
 
