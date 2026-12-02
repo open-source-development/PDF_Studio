@@ -114,9 +114,21 @@ jobs:
       PDFSTUDIO_TESSERACT_STAGE: ${{ github.workspace }}/packaging/tesseract/stage-jammy
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Install the build Python
+        run: |
+          # The job runs inside an ubuntu:22.04 container, and that image
+          # ships no Python at all: "python3" is not on the PATH, and
+          # "actions/setup-python" cannot help either, because it installs
+          # the interpreter into the host tool cache, which the container
+          # cannot use. The first build attempt failed for exactly that
+          # reason, with nothing but "python3: command not found" to show
+          # for it.
+          #
+          # The script installs Python 3.12 from the deadsnakes PPA (Ubuntu
+          # 22.04 only offers 3.10, and the project needs 3.11 or newer)
+          # and publishes it as both "python" and "python3", so every later
+          # step can use the same interpreter.
+          bash packaging/ci/bootstrap_python.sh
       - name: Install build dependencies
         run: |
           # The build tools, and then the runtime libraries that the frozen
@@ -131,16 +143,12 @@ jobs:
           # The whole step runs through with_diagnostics.py, so a failure
           # publishes the reason as an error annotation that can be read
           # with the public API instead of a log that needs an account.
-          #
-          # python3 is used rather than python because the container always
-          # has it, whether or not the setup-python step above managed to
-          # put a pinned interpreter first on the PATH.
           python3 packaging/ci/with_diagnostics.py \
             "Installing the build dependencies" \
             bash packaging/ci/install_build_dependencies.sh
       - name: Create virtual environment
         run: |
-          python -m venv .venv
+          python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install -e ".[dev]" pyinstaller
       - name: Build the bundled Tesseract runtime
@@ -154,7 +162,7 @@ jobs:
             packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          python packaging/ci/with_diagnostics.py "Building the bundled Tesseract runtime" \
+          python3 packaging/ci/with_diagnostics.py "Building the bundled Tesseract runtime" \
             packaging/tesseract/build_tesseract.sh \
             --source "$source" \
             --output "$PWD/packaging/tesseract/stage-jammy" \
@@ -167,7 +175,7 @@ jobs:
           # the build fails, so the reason for the failure is visible in the
           # check results instead of only in the run log, which needs an
           # account with access to the repository.
-          python packaging/ci/with_diagnostics.py "Building the Debian package" \
+          python3 packaging/ci/with_diagnostics.py "Building the Debian package" \
             ./packaging/linux/build_deb.sh
       - name: GUI smoke test on the installed bundle
         run: |
@@ -466,29 +474,22 @@ jobs:
             packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          # The Homebrew build is the preferred one on macOS: it links against
-          # the libraries the runner image already has, and the bundling step
-          # then copies those libraries next to the executable, so the staged
-          # runtime is self-contained. The static build, which rebuilds
-          # libtiff and Leptonica from source, is the fallback: it needs
-          # static archives for every dependency, and Homebrew does not ship
-          # them, so it is the path that is most likely to fail. Either way
-          # the installer carries a working OCR runtime, and the end of a
-          # failing build is published as an error annotation that can be
-          # read without an account on the repository.
-          if ! python packaging/ci/with_diagnostics.py \
-              "Building the Tesseract runtime against the Homebrew libraries" \
-              packaging/tesseract/build_tesseract.sh \
-              --source "$source" \
-              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"; then
-            echo "::warning::the Homebrew Tesseract build failed; building the static runtime instead"
-            python packaging/ci/with_diagnostics.py \
-              "Building the static Tesseract runtime" \
-              packaging/tesseract/build_tesseract.sh \
-              --source "$source" \
-              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
-              --static
-          fi
+          # The runtime is compiled from source, statically, with the
+          # deployment target of the bundle. The Homebrew build is not used:
+          # a Homebrew library is built for the macOS release of the runner
+          # and raises the minimum system version of the whole installer
+          # with it. The published v0.1.0 bundle shipped a Homebrew
+          # libzstd that required macOS 15 and refused to start on anything
+          # older, which is exactly the defect this release fixes.
+          #
+          # The end of a failing build is published as an error annotation
+          # that can be read without an account on the repository.
+          python packaging/ci/with_diagnostics.py \
+            "Building the static Tesseract runtime" \
+            packaging/tesseract/build_tesseract.sh \
+            --source "$source" \
+            --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
+            --static
       - name: Build DMG and PKG
         run: |
           chmod +x packaging/macos/build_macos.sh packaging/build_assets.py \
@@ -539,29 +540,22 @@ jobs:
             packaging/ci/with_diagnostics.py
           source="$(packaging/tesseract/fetch_tesseract_source.sh 5.5.1 \
             "$PWD/tesseract-ocr-tesseract-5.5.1")"
-          # The Homebrew build is the preferred one on macOS: it links against
-          # the libraries the runner image already has, and the bundling step
-          # then copies those libraries next to the executable, so the staged
-          # runtime is self-contained. The static build, which rebuilds
-          # libtiff and Leptonica from source, is the fallback: it needs
-          # static archives for every dependency, and Homebrew does not ship
-          # them, so it is the path that is most likely to fail. Either way
-          # the installer carries a working OCR runtime, and the end of a
-          # failing build is published as an error annotation that can be
-          # read without an account on the repository.
-          if ! python packaging/ci/with_diagnostics.py \
-              "Building the Tesseract runtime against the Homebrew libraries" \
-              packaging/tesseract/build_tesseract.sh \
-              --source "$source" \
-              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage"; then
-            echo "::warning::the Homebrew Tesseract build failed; building the static runtime instead"
-            python packaging/ci/with_diagnostics.py \
-              "Building the static Tesseract runtime" \
-              packaging/tesseract/build_tesseract.sh \
-              --source "$source" \
-              --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
-              --static
-          fi
+          # The runtime is compiled from source, statically, with the
+          # deployment target of the bundle. The Homebrew build is not used:
+          # a Homebrew library is built for the macOS release of the runner
+          # and raises the minimum system version of the whole installer
+          # with it. The published v0.1.0 bundle shipped a Homebrew
+          # libzstd that required macOS 15 and refused to start on anything
+          # older, which is exactly the defect this release fixes.
+          #
+          # The end of a failing build is published as an error annotation
+          # that can be read without an account on the repository.
+          python packaging/ci/with_diagnostics.py \
+            "Building the static Tesseract runtime" \
+            packaging/tesseract/build_tesseract.sh \
+            --source "$source" \
+            --output "$GITHUB_WORKSPACE/packaging/tesseract/stage" \
+            --static
       - name: Build DMG and PKG
         run: |
           chmod +x packaging/macos/build_macos.sh packaging/build_assets.py \

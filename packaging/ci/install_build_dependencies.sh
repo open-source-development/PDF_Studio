@@ -26,11 +26,15 @@
 # before they are used, and the archive is asked over IPv4, which is the
 # address family a container on the runner can always reach.
 #
+# The container image has no Python, so packaging/ci/bootstrap_python.sh runs
+# before this script and publishes an interpreter as "python3". This script
+# uses it to resolve the runtime library names.
+#
 # The script is meant to be run through packaging/ci/with_diagnostics.py, so
 # that the reason for a failure is published as an error annotation that can
 # be read without an account:
 #
-#   python packaging/ci/with_diagnostics.py \
+#   python3 packaging/ci/with_diagnostics.py \
 #     "Installing the build dependencies" \
 #     bash packaging/ci/install_build_dependencies.sh
 

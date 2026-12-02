@@ -24,6 +24,7 @@ synthetic files instead of real application bundles.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import shutil
@@ -1568,4 +1569,205 @@ def test_macos_workflow_jobs_use_python_3_11():
         assert setup_python == "3.11", (
             f"{job_name} uses Python {setup_python}, expected 3.11"
         )
+
+
+# ---------------------------------------------------------------------------
+# The Linux container and the macOS Tesseract runtime
+# ---------------------------------------------------------------------------
+
+
+def _workflow() -> dict:
+    import yaml
+
+    return yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "build-installers.yml").read_text()
+    )
+
+
+def _step_script(job: dict, name: str) -> str:
+    """Return the shell script of the named step of a job."""
+
+    for step in job["steps"]:
+        if step.get("name") == name:
+            return step.get("run", "")
+    raise AssertionError(f"the job has no step named {name!r}")
+
+
+def test_linux_deb_job_bootstraps_python_inside_the_container():
+    """The Linux build runs inside an ubuntu:22.04 container, which ships no
+    Python at all. The job must therefore install one itself: the first build
+    attempt failed at "python3 packaging/ci/with_diagnostics.py" with nothing
+    but "python3: command not found" to show for it.
+
+    "actions/setup-python" cannot help either, because it installs the
+    interpreter into the host tool cache, which the container cannot use.
+    """
+    job = _workflow()["jobs"]["linux-deb"]
+
+    setup_python = [
+        step for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/setup-python")
+    ]
+    assert setup_python == [], (
+        "actions/setup-python installs into the host tool cache, which the "
+        "container of this job cannot use"
+    )
+
+    bootstrap = _step_script(job, "Install the build Python")
+    assert "packaging/ci/bootstrap_python.sh" in bootstrap
+
+    # The bootstrap has to run before the first step that uses an
+    # interpreter, otherwise the job fails with the same error as before.
+    bootstrap_index = [
+        index for index, step in enumerate(job["steps"])
+        if step.get("name") == "Install the build Python"
+    ][0]
+    for index, step in enumerate(job["steps"]):
+        script = step.get("run", "")
+        if "python" not in script:
+            continue
+        assert index > bootstrap_index or step.get("name") == "Install the build Python", (
+            f"the step {step.get('name')!r} uses Python before the bootstrap runs"
+        )
+
+
+def test_bootstrap_python_script_publishes_the_interpreter():
+    """The bootstrap script has to install an interpreter the project accepts
+    and publish it under both names, because the build steps use "python3"
+    and "python" interchangeably.
+    """
+    script = (PACKAGING / "ci" / "bootstrap_python.sh").read_text()
+
+    assert "deadsnakes/ppa" in script, "the deadsnakes PPA is not added"
+    assert "python${PYTHON_VERSION}" in script, (
+        "the interpreter version is not parameterised"
+    )
+    assert 'ln -sf "$INTERPRETER" /usr/local/bin/python' in script
+    assert 'ln -sf "$INTERPRETER" /usr/local/bin/python3' in script
+    assert "python3 -m venv" in script, (
+        "the script does not check that a virtual environment can be created"
+    )
+
+
+def test_macos_jobs_build_a_static_tesseract_runtime():
+    """The macOS bundle must not contain a library that was built for the
+    macOS release of the runner.
+
+    Homebrew builds its formulas for the current release, so the Homebrew
+    Tesseract runtime of the published v0.1.0 bundle carried a libzstd that
+    required macOS 15 and the installer refused to start on anything older.
+    The runtime is therefore compiled from source, statically, with the
+    deployment target of the bundle.
+    """
+    workflow = _workflow()
+    for job_name in ("macos-arm64", "macos-x64"):
+        script = _step_script(workflow["jobs"][job_name], "Build bundled Tesseract")
+        assert "--static" in script, f"{job_name} does not build Tesseract statically"
+        commands = [
+            line.strip()
+            for line in script.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        assert not any(
+            line.startswith("brew ") or " brew " in line for line in commands
+        ), f"{job_name} still builds the Tesseract runtime against Homebrew"
+
+
+def test_tesseract_script_builds_its_compression_libraries_from_source():
+    """macOS has no static zlib or libpng outside the SDK, and a Homebrew
+    archive would be built for the current macOS release. Both libraries are
+    therefore compiled from source into the private prefix.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+
+    assert "build_zlib()" in script
+    assert "build_libpng()" in script
+    assert "ensure_zlib" in script and "ensure_libpng" in script
+    assert "libz.a" in script and "libpng16.a" in script
+    # The build has to refuse a runtime that needs a newer system than the
+    # bundle claims to support.
+    assert "requires macOS $build_version" in script
+
+
+def test_tesseract_script_disables_the_optional_dependencies():
+    """Tesseract looks for libarchive and libcurl. Neither is part of the
+    OCR runtime the installer ships, and macOS has no libarchive, so both
+    are switched off for the static build.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+    assert "-DDISABLE_ARCHIVE=ON" in script
+    assert "-DDISABLE_CURL=ON" in script
+
+
+def test_tesseract_static_build_avoids_the_homebrew_openmp_runtime():
+    """OpenMP would link the staged executable against the OpenMP runtime of
+    the build machine. On macOS that runtime is a Homebrew library, and a
+    Homebrew library is built for the current macOS release, so it would
+    raise the minimum system version of the bundle just like the libzstd of
+    the published v0.1.0 installer did.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+    assert "-DOPENMP_BUILD=OFF" in script, (
+        "the static build can still pull in an external OpenMP runtime"
+    )
+
+
+def test_tesseract_stage_check_inspects_every_macho_file():
+    """The deployment target check has to walk the whole stage.
+
+    Looking at the executable alone would miss a library that was copied
+    into the stage by accident, and such a library travels into the bundle
+    and breaks it on the systems the installer claims to support.
+    """
+    script = (PACKAGING / "tesseract" / "build_tesseract.sh").read_text()
+    assert 'find "$OUTPUT_DIR" -type f -print0' in script, (
+        "the stage check does not walk the stage directory"
+    )
+    assert 'otool -L "$stage_binary"' in script, (
+        "the stage check does not inspect the dependencies of every file"
+    )
+    assert 'otool -l "$stage_binary"' in script, (
+        "the stage check does not inspect the deployment target of every file"
+    )
+
+
+def _spec_function(name: str):
+    """Load a single function out of the PyInstaller spec file.
+
+    The spec is not an importable module: PyInstaller evaluates it with its
+    own globals, so only the function under test is extracted.
+    """
+    path = PACKAGING / "pdfstudio.spec"
+    tree = ast.parse(path.read_text(), filename=str(path))
+    wanted = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    ]
+    assert wanted, f"{name} is not defined in {path}"
+    namespace = {"ROOT": ROOT}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), str(path), "exec"), namespace)
+    return namespace[name]
+
+
+def _project_version() -> str:
+    import tomllib
+
+    with open(ROOT / "pyproject.toml", "rb") as fh:
+        return tomllib.load(fh)["project"]["version"]
+
+
+def test_spec_reads_the_version_from_the_project_metadata():
+    """The version of the macOS bundle used to be written out in the spec
+    file, and it was left at 0.1.0 while the project moved to 0.1.1: the
+    Info.plist advertised an old version, and the installer looked like it
+    belonged to a release that had already been superseded.
+    """
+    read_version = _spec_function("read_project_version")
+    assert read_version() == _project_version()
+
+    spec = (PACKAGING / "pdfstudio.spec").read_text()
+    assert 'VERSION = "0.1.0"' not in spec, (
+        "the spec still hard-codes the old version"
+    )
+    assert "VERSION = read_project_version()" in spec
 

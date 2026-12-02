@@ -46,14 +46,25 @@ SKIP_DEPENDENCY_INSTALL="${TESSERACT_SKIP_DEPENDENCY_INSTALL:-0}"
 LEPTONICA_VERSION="1.83.1"
 TIFF_VERSION="4.7.0"
 LIBJPEG_VERSION="3.0.4"
+ZLIB_VERSION="1.3.1"
+LIBPNG_VERSION="1.6.44"
 
 # macOS deployment target. Defaults to 10.15 (Catalina) for x86_64 compatibility.
 # Can be overridden with PDFSTUDIO_MACOS_DEPLOYMENT_TARGET environment variable.
 MACOSX_DEPLOYMENT_TARGET="${PDFSTUDIO_MACOS_DEPLOYMENT_TARGET:-10.15}"
 
+# Build zlib and libpng from source even where the operating system provides
+# a static archive. macOS always takes this path, because the archive of a
+# Homebrew formula is built for the current macOS release and would drag the
+# bundle's minimum system version up with it. The variable exists so that the
+# same code path can be exercised on Linux.
+FORCE_SOURCE_LIBS="${PDFSTUDIO_FORCE_SOURCE_LIBS:-0}"
+
 LEPTONICA_URL="https://github.com/DanBloomberg/leptonica/releases/download/${LEPTONICA_VERSION}/leptonica-${LEPTONICA_VERSION}.tar.gz"
 TIFF_URL="https://download.osgeo.org/libtiff/tiff-${TIFF_VERSION}.tar.gz"
 LIBJPEG_URL="https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_VERSION}/libjpeg-turbo-${LIBJPEG_VERSION}.tar.gz"
+ZLIB_URL="https://zlib.net/fossils/zlib-${ZLIB_VERSION}.tar.gz"
+LIBPNG_URL="https://download.sourceforge.net/libpng/libpng16/${LIBPNG_VERSION}/libpng-${LIBPNG_VERSION}.tar.gz"
 TRAINEDDATA_URL="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata"
 
 USE_STATIC=0
@@ -255,6 +266,23 @@ install_dependencies() {
             libleptonica-dev libpng-dev libtiff-dev libtool ninja-build \
             pkg-config zlib1g-dev
     elif have brew; then
+        if [[ "$USE_STATIC" == "1" ]]; then
+            # The static macOS build compiles every dependency from source
+            # into a private prefix, with the deployment target of the
+            # bundle. No library formula is used: a Homebrew library is
+            # built for the current macOS release, and linking against one
+            # raises the minimum system version of the whole installer to
+            # macOS 15. That is exactly how the published v0.1.0 bundle
+            # ended up with a libzstd that refused to start on anything
+            # older than macOS 15.
+            #
+            # Only the tools that build the source are installed. They are
+            # programs that run on the build machine and are never part of
+            # the bundle, so their version does not matter.
+            log "Installing the macOS build tools with Homebrew"
+            brew install autoconf automake libtool pkg-config
+            return
+        fi
         log "Installing macOS build dependencies with Homebrew"
         # Leptonica is installed here as well as in the private prefix used by
         # the static build: the dynamic build links against it directly.
@@ -581,9 +609,7 @@ build_libtiff() {
         stage_system_header jerror.h || true
         verify_jpeg_prefix
     fi
-    stage_static_archive z || fail "libz.a is required to build libtiff statically"
-    stage_system_header zlib.h || true
-    stage_system_header zconf.h || true
+    ensure_zlib
 
     local jpeg_include="$PREFIX/include"
     local zlib_include="$PREFIX/include"
@@ -631,6 +657,110 @@ build_libtiff() {
     log "libtiff ${TIFF_VERSION} built"
 }
 
+# Build zlib into the private prefix.
+#
+# The static build links zlib into the staged executable, so the archive has
+# to carry the same deployment target as the rest of the bundle. The archive
+# of the operating system is used where one exists, because it is built for
+# the oldest system that the distribution supports. macOS has no static zlib
+# outside the SDK stub, and a Homebrew archive is built for the current
+# macOS release, so zlib is compiled from source there.
+build_zlib() {
+    log "Building zlib ${ZLIB_VERSION} (static)"
+    local tarball="$DOWNLOAD_DIR/zlib-${ZLIB_VERSION}.tar.gz"
+    local source_dir="$BUILD_ROOT/zlib-${ZLIB_VERSION}"
+
+    download "$ZLIB_URL" "$tarball"
+    rm -rf "$source_dir"
+    tar xzf "$tarball" -C "$BUILD_ROOT"
+
+    local cflags="-O2 -fPIC"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        cflags="$cflags -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+    fi
+
+    (
+        cd "$source_dir"
+        CFLAGS="$cflags" ./configure --prefix="$PREFIX" --static
+        make -j"$BUILD_JOBS"
+        make install
+    ) || fail "zlib failed to build"
+
+    [[ -f "$PREFIX/lib/libz.a" ]] || fail "libz.a was not built"
+
+    # A shared copy would silently win over the static archive at link time.
+    rm -f "$PREFIX"/lib/libz.so* "$PREFIX"/lib/libz.dylib* "$PREFIX"/lib/libz.1*
+
+    log "zlib ${ZLIB_VERSION} built"
+}
+
+# Provide a static zlib in the private prefix.
+ensure_zlib() {
+    if [[ "$(uname -s)" == "Darwin" || "$FORCE_SOURCE_LIBS" == "1" ]]; then
+        build_zlib
+        return 0
+    fi
+    stage_static_archive z || fail "libz.a is required to build libtiff statically"
+    stage_system_header zlib.h || true
+    stage_system_header zconf.h || true
+}
+
+# Build libpng into the private prefix.
+#
+# Leptonica reads and writes PNG images through libpng, and PDF Studio feeds
+# the rendered PDF pages to Tesseract as PNG, so the support cannot be left
+# out. The archive of the operating system is used where one exists; on
+# macOS the library is compiled from source, because a Homebrew archive is
+# built for the current macOS release.
+build_libpng() {
+    log "Building libpng ${LIBPNG_VERSION} (static)"
+    local tarball="$DOWNLOAD_DIR/libpng-${LIBPNG_VERSION}.tar.gz"
+    local source_dir="$BUILD_ROOT/libpng-${LIBPNG_VERSION}"
+
+    download "$LIBPNG_URL" "$tarball"
+    rm -rf "$source_dir"
+    tar xzf "$tarball" -C "$BUILD_ROOT"
+
+    local cflags="-O2 -fPIC"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        cflags="$cflags -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+    fi
+
+    (
+        cd "$source_dir"
+        CPPFLAGS="-I$PREFIX/include ${CPPFLAGS:-}" \
+        LDFLAGS="-L$PREFIX/lib ${LDFLAGS:-}" \
+        CFLAGS="$cflags" \
+        ./configure --prefix="$PREFIX" --enable-static --disable-shared
+        make -j"$BUILD_JOBS"
+        make install
+    ) || fail "libpng failed to build"
+
+    [[ -f "$PREFIX/lib/libpng16.a" ]] || fail "libpng16.a was not built"
+
+    # A shared copy would silently win over the static archive at link time.
+    rm -f "$PREFIX"/lib/libpng16.so* "$PREFIX"/lib/libpng16.dylib* \
+        "$PREFIX"/lib/libpng16.16*
+
+    # Leptonica asks for the library as "-lpng" when it cannot find it
+    # through pkg-config, and the archive of libpng is called "libpng16.a".
+    # A copy under the short name keeps that lookup working, whichever way
+    # the configure script decides to find the library.
+    cp -f "$PREFIX/lib/libpng16.a" "$PREFIX/lib/libpng.a"
+
+    log "libpng ${LIBPNG_VERSION} built"
+}
+
+# Provide a static libpng in the private prefix.
+ensure_libpng() {
+    if [[ "$(uname -s)" == "Darwin" || "$FORCE_SOURCE_LIBS" == "1" ]]; then
+        build_libpng
+        return 0
+    fi
+    stage_static_archive png16 || fail "libpng16.a is required to build Leptonica statically"
+}
+
+# Build Leptonica into the private prefix.
 build_leptonica() {
     log "Building Leptonica ${LEPTONICA_VERSION} (static, with TIFF and JPEG)"
     local tarball="$DOWNLOAD_DIR/leptonica-${LEPTONICA_VERSION}.tar.gz"
@@ -666,15 +796,69 @@ build_leptonica() {
 
     # Leptonica links against PNG, so its archive has to be in the prefix for
     # the final static link of Tesseract.
-    stage_static_archive png16 || true
+    ensure_libpng
     stage_static_archive jpeg || true
     stage_static_archive z || true
 
+    # Leptonica finds its dependencies either through pkg-config or through
+    # a link test with the short library names. Neither is reliable here:
+    # the pkg-config files of the prefix use the versioned names
+    # ("libpng16", not "libpng"), and the link test looks for a shared
+    # library that macOS does not have. The locations are therefore passed
+    # explicitly, which makes the build independent of what happens to be
+    # installed on the build machine.
+    #
+    # The values are exported rather than written as a prefix of the
+    # configure command: a word that is produced by an expansion is not an
+    # assignment to the shell, so it would be passed to the configure script
+    # as a positional argument instead of an environment variable.
+    local libpng_cflags=""
+    local libpng_libs=""
+    local zlib_cflags=""
+    local zlib_libs=""
+    local jpeg_cflags=""
+    local jpeg_libs=""
+    local libtiff_cflags=""
+    local libtiff_libs=""
+    if [[ -f "$PREFIX/include/png.h" ]]; then
+        libpng_cflags="-I$PREFIX/include"
+    fi
+    if [[ -f "$PREFIX/lib/libpng16.a" ]]; then
+        libpng_libs="-L$PREFIX/lib -lpng16"
+    fi
+    if [[ -f "$PREFIX/include/zlib.h" ]]; then
+        zlib_cflags="-I$PREFIX/include"
+    fi
+    if [[ -f "$PREFIX/lib/libz.a" ]]; then
+        zlib_libs="-L$PREFIX/lib -lz"
+    fi
+    if [[ -f "$PREFIX/include/jpeglib.h" ]]; then
+        jpeg_cflags="-I$PREFIX/include"
+    fi
+    if [[ -f "$PREFIX/lib/libjpeg.a" ]]; then
+        jpeg_libs="-L$PREFIX/lib -ljpeg"
+    fi
+    if [[ -f "$PREFIX/include/tiff.h" ]]; then
+        libtiff_cflags="-I$PREFIX/include"
+    fi
+    if [[ -f "$PREFIX/lib/libtiff.a" ]]; then
+        libtiff_libs="-L$PREFIX/lib -ltiff"
+    fi
+    log "Leptonica dependencies: ${libpng_libs:-none} ${zlib_libs:-none} ${jpeg_libs:-none} ${libtiff_libs:-none}"
+
     (
         cd "$source_dir"
-        PKG_CONFIG_PATH="$pkg_config_path:${PKG_CONFIG_PATH:-}" \
-        CPPFLAGS="-I$PREFIX/include ${extra_cflags[@]+\"${extra_cflags[@]}\"}" \
-        LDFLAGS="-L$PREFIX/lib ${extra_ldflags[@]+\"${extra_ldflags[@]}\"}" \
+        export PKG_CONFIG_PATH="$pkg_config_path:${PKG_CONFIG_PATH:-}"
+        export CPPFLAGS="-I$PREFIX/include ${extra_cflags[@]+\"${extra_cflags[@]}\"}"
+        export LDFLAGS="-L$PREFIX/lib ${extra_ldflags[@]+\"${extra_ldflags[@]}\"}"
+        export LIBPNG_CFLAGS="$libpng_cflags"
+        export LIBPNG_LIBS="$libpng_libs"
+        export ZLIB_CFLAGS="$zlib_cflags"
+        export ZLIB_LIBS="$zlib_libs"
+        export JPEG_CFLAGS="$jpeg_cflags"
+        export JPEG_LIBS="$jpeg_libs"
+        export LIBTIFF_CFLAGS="$libtiff_cflags"
+        export LIBTIFF_LIBS="$libtiff_libs"
         ./configure \
             --prefix="$PREFIX" \
             --enable-static \
@@ -740,8 +924,16 @@ build_tesseract_static() {
     fi
 
     local macos_deploy_args=()
+    local openmp_args=()
     if [[ "$(uname -s)" == "Darwin" ]]; then
         macos_deploy_args=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
+        # OpenMP would link the staged executable against the OpenMP runtime
+        # of the build machine. On macOS that runtime is a Homebrew library,
+        # and a Homebrew library is built for the current macOS release, so
+        # it would drag the minimum system version of the bundle up with it.
+        # The static build therefore runs without OpenMP, exactly like the
+        # static build on Linux.
+        openmp_args=(-DOPENMP_BUILD=OFF)
     fi
 
     cmake -S "$SOURCE_DIR" -B "$BUILD_ROOT/cmake" \
@@ -751,9 +943,12 @@ build_tesseract_static() {
         -DBUILD_TESTS=OFF \
         -DBUILD_TRAINING_TOOLS=OFF \
         -DDISABLE_CURL=ON \
+        -DDISABLE_ARCHIVE=ON \
         -DLeptonica_DIR="$PREFIX/lib/cmake/Leptonica" \
         -DCMAKE_PREFIX_PATH="$PREFIX" \
+        -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
         -DCMAKE_EXE_LINKER_FLAGS="$linker_flags" \
+        ${openmp_args[@]+"${openmp_args[@]}"} \
         ${macos_deploy_args[@]+"${macos_deploy_args[@]}"}
     cmake --build "$BUILD_ROOT/cmake" --parallel "$BUILD_JOBS"
     cmake --install "$BUILD_ROOT/cmake"
@@ -1102,6 +1297,84 @@ fi
 if [[ "$(uname -s)" != "Darwin" ]] && have ldd; then
     log "Runtime dependencies"
     ldd "$OUTPUT_DIR/bin/tesseract" || true
+fi
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    # The staged runtime is the part of the bundle that is built outside the
+    # Python dependency set, so it is the part that can break the minimum
+    # system version. Two things are checked here:
+    #
+    #   * every Mach-O file of the stage links against nothing but the
+    #     libraries of the operating system. A library from anywhere else - a
+    #     Homebrew keg, for instance - is built for the macOS release of the
+    #     build machine and refuses to load on an older system.
+    #   * the deployment target of every Mach-O file of the stage is not newer
+    #     than the target the bundle claims to support.
+    #
+    # The published v0.1.0 bundle shipped a Homebrew libzstd that required
+    # macOS 15, and the installer refused to start on anything older. The
+    # check below is what stops the same thing from happening again.
+    log "Checking the staged Tesseract against the deployment target"
+
+    # Every Mach-O file in the stage is checked, not only the executable.
+    # A library that was copied into the stage by accident would otherwise
+    # travel into the bundle unnoticed.
+    local stage_binary
+    while IFS= read -r -d '' stage_binary; do
+        # A file that is not a Mach-O binary has no slices and otool refuses
+        # it; the magic number tells the two apart.
+        local magic
+        magic="$(LC_ALL=C head -c 4 "$stage_binary" | od -An -tx1 | tr -d ' \n')"
+        case "$magic" in
+            cffaedfe|cefaedfe|cafebabe|bebafeca) ;;
+            *) continue ;;
+        esac
+
+        external_dependencies=""
+        while read -r dependency; do
+            [[ -n "$dependency" ]] || continue
+            case "$dependency" in
+                /System/*|/usr/lib/*) ;;
+                *) external_dependencies="$external_dependencies $dependency" ;;
+            esac
+        done < <(otool -L "$stage_binary" | awk 'NR > 1 {print $1}')
+
+        if [[ -n "$external_dependencies" ]]; then
+            echo "The staged file $stage_binary links against:$external_dependencies" >&2
+            fail "the staged Tesseract runtime must not depend on a library outside the operating system"
+        fi
+
+        # A universal binary records a target per slice, so every recorded
+        # target is compared with the floor.
+        local build_versions
+        build_versions="$(otool -l "$stage_binary" | awk '
+            /LC_BUILD_VERSION/ { kind = "minos"; next }
+            /LC_VERSION_MIN_MACOSX/ { kind = "version"; next }
+            kind != "" && $1 == kind { print $2; kind = "" }
+        ')"
+        local build_version
+        for build_version in $build_versions; do
+            log "The staged file $stage_binary is built for macOS $build_version"
+            # The comparison is done with awk rather than "sort -V", because the
+            # sort of macOS has no version ordering.
+            if ! awk -v built="$build_version" -v floor="$MACOSX_DEPLOYMENT_TARGET" '
+                BEGIN {
+                    split(built, x, ".");
+                    split(floor, y, ".");
+                    for (i = 1; i <= 2; i++) {
+                        if ((x[i] + 0) < (y[i] + 0)) exit 0;
+                        if ((x[i] + 0) > (y[i] + 0)) exit 1;
+                    }
+                    exit 0;
+                }
+            '; then
+                fail "$stage_binary requires macOS $build_version, but the bundle claims to support $MACOSX_DEPLOYMENT_TARGET"
+            fi
+        done
+        if [[ -z "$build_versions" ]]; then
+            log "warning: $stage_binary does not record a deployment target"
+        fi
+    done < <(find "$OUTPUT_DIR" -type f -print0)
 fi
 
 log "Built Tesseract 5.5.1 stage: $OUTPUT_DIR"

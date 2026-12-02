@@ -31,19 +31,18 @@ FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install system packages: build tools + Python 3.12 from deadsnakes +
-# runtime libraries that the frozen bundle needs (t64 names resolved by
+# Install the build Python. The bare ubuntu:22.04 image ships no Python at
+# all, and the archive only offers 3.10, so the interpreter comes from the
+# deadsnakes PPA. The script is the same one the CI job uses, so the two
+# environments cannot drift apart.
+COPY packaging/ci/bootstrap_python.sh /tmp/bootstrap_python.sh
+RUN bash /tmp/bootstrap_python.sh \
+    && rm -f /tmp/bootstrap_python.sh
+
+# Install the build tools and the runtime libraries that the frozen bundle
+# needs (the t64 transition names are resolved by
 # install_runtime_packages.py during the build).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    software-properties-common \
-    ca-certificates \
-    gnupg \
-    && add-apt-repository -y ppa:deadsnakes/ppa \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends \
-    python3.12 \
-    python3.12-venv \
-    python3.12-dev \
     autoconf automake binutils build-essential \
     cmake curl fakeroot dpkg-dev libarchive-dev libicu-dev \
     libjpeg-dev libjpeg-turbo8-dev libpng-dev libtool \

@@ -1,0 +1,22 @@
+# The Docker build context for packaging/linux/Dockerfile.build.
+#
+# Only the files that the image needs are sent to the daemon. The virtual
+# environments, the build outputs and the unpacked upstream sources are
+# several gigabytes, and none of them is part of the image.
+.git
+.venv
+.venv-*
+venv
+env
+build
+dist
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+packaging/tesseract/stage
+packaging/tesseract/stage-*
+tesseract-ocr-tesseract-*
+example

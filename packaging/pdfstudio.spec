@@ -49,7 +49,33 @@ else:
 
 APP_NAME = "PDF Studio"
 APP_ID = "com.pdfstudio.app"
-VERSION = "0.1.0"
+
+
+def read_project_version() -> str:
+    """Read the version from pyproject.toml.
+
+    The version used to be written out here, and it was left at 0.1.0 while
+    the project moved to 0.1.1: the Info.plist of the macOS bundle then
+    advertised an old version, and the installer looked like it belonged to
+    a release that had already been superseded. The project metadata is the
+    single place where the version is defined, so it is read from there.
+    """
+    pyproject = ROOT / "pyproject.toml"
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return "0.0.0"
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("version"):
+            _, _, value = stripped.partition("=")
+            value = value.strip().strip('"').strip("'")
+            if value:
+                return value
+    return "0.0.0"
+
+
+VERSION = read_project_version()
 
 # Runtime package data (Lucide SVGs and the designed brand icon).
 datas = [(str(SRC / "pdf_studio" / "assets"), "pdf_studio/assets")]
