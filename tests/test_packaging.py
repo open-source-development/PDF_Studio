@@ -2206,7 +2206,7 @@ def test_the_macos_publisher_ignores_an_empty_result():
 
 
 def test_the_apple_silicon_build_has_a_fallback_runner():
-    """The Apple Silicon build must have a second runner to try.
+    """The Apple Silicon build must have more than one runner to try.
 
     The standard Apple Silicon runners are cancelled after fifteen minutes
     when the fleet is at capacity, and a cancelled job produces nothing.
@@ -2217,9 +2217,10 @@ def test_the_apple_silicon_build_has_a_fallback_runner():
 
     runners = job["strategy"]["matrix"]["runner"]
     assert "macos-15" in runners
+    assert "macos-26" in runners
     assert "macos-15-xlarge" in runners
 
-    # Both runners upload to the same artifact names, so whichever one gets
+    # Every runner uploads to the same artifact names, so whichever one gets
     # a machine provides the installers for the release.
     uploads = [
         step for step in job["steps"]

@@ -449,19 +449,19 @@ jobs:
     # on Linux, and a macOS runner that fails should not stop the Linux and
     # Windows installers - which the release promises - from being published.
     #
-    # The standard Apple Silicon runners (macos-15) are frequently cancelled
-    # after 15 minutes because the fleet is at capacity. The larger runners
-    # (macos-15-xlarge) require a spending limit; if billing is configured
-    # they give reliable arm64 capacity. Both labels upload to the same
-    # artifact names with overwrite: true, so whichever succeeds provides the
-    # installers.
+    # The standard Apple Silicon runners (macos-15, macos-26) are frequently
+    # cancelled after 15 minutes because the fleet is at capacity. The larger
+    # runners (macos-15-xlarge) require a spending limit; if billing is
+    # configured they give reliable arm64 capacity. All the labels upload to
+    # the same artifact names with overwrite: true, so whichever runner gets a
+    # machine provides the installers.
     timeout-minutes: 90
     continue-on-error: true
     needs: [test, dependency-floor]
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-xlarge]
+        runner: [macos-15, macos-26, macos-15-xlarge]
     runs-on: ${{ matrix.runner }}
     env:
       # The Tesseract build in this job has to use the same target as the

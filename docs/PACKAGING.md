@@ -617,7 +617,7 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | `linux-deb` | `ubuntu-24.04` (container `ubuntu:22.04`) | `pdfstudio_0.1.1_amd64.deb`, the portable archives |
 | `windows-msi` | `windows-2022` | `pdfstudio_0.1.1_x64.msi` |
 | `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.1_x64.msi` (check, not published) |
-| `macos-arm64` | `macos-15`, `macos-15-xlarge` | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` |
+| `macos-arm64` | `macos-15`, `macos-26`, `macos-15-xlarge` | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` |
 | `macos-x64` | `macos-15-intel` | `pdfstudio_0.1.1_x64.dmg`, `.pkg` |
 | `macos-universal2` | `macos-15-intel` | `pdfstudio_0.1.1_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
@@ -627,12 +627,12 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 
 The Apple Silicon runners are a scarce resource, and the standard one
 (`macos-15`) is regularly cancelled after fifteen minutes with *"the job was
-not acquired by a runner of type hosted"*. The job therefore tries two labels
-in parallel — `macos-15` and `macos-15-xlarge` — and uploads to the same
-artifact names with `overwrite: true`, so whichever runner gets a machine
-provides the installers. The larger runner needs a valid payment method on the
-account; standard runners are free in a public repository, but the larger ones
-are billed.
+not acquired by a runner of type hosted"*. The job therefore tries several
+labels in parallel — `macos-15`, `macos-26` and `macos-15-xlarge` — and
+uploads to the same artifact names with `overwrite: true`, so whichever
+runner gets a machine provides the installers. The two standard images are
+free in a public repository but share the same capacity constraint; the
+larger runner needs a valid payment method on the account and is billed.
 
 The release is not allowed to depend on the macOS jobs. GitHub skips the
 dependents of a *cancelled* job, so a cancelled Apple Silicon build would have
