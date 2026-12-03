@@ -154,4 +154,7 @@ installer is unsigned.
 
 [Unreleased]: https://github.com/open-source-development/PDF_Studio/compare/v0.1.1...HEAD
 [0.1.1]: https://github.com/open-source-development/PDF_Studio/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/open-source-development/PDF_Studio/releases/tag/v0.1.0
+# The v0.1.0 release was withdrawn because its Apple Silicon installer
+# required macOS 15 and did not start on the systems it promised. The tag
+# is kept, so the source of that version stays reachable.
+[0.1.0]: https://github.com/open-source-development/PDF_Studio/tree/v0.1.0
