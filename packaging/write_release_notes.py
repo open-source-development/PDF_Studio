@@ -164,21 +164,61 @@ Their notices are in THIRD_PARTY_NOTICES and their per-component obligations
 are listed in docs/THIRD_PARTY_INVENTORY.md.
 """
 
-REQUIREMENTS_SECTION = """\
+REQUIREMENTS_HEAD = """\
 Requirements
 ------------
   Linux     glibc 2.35 or newer - Ubuntu 22.04 and 24.04, Debian 12 and
             newer. Everything else the application needs is inside the
             bundle.
-  Windows   64-bit Windows 10 (build 17763 or newer) and Windows 11.
-  macOS     11.0 (Big Sur) or newer on Apple Silicon, 10.15 (Catalina) or
-            newer on Intel.
+  Windows   64-bit Windows 10 (build 17763 or newer) and Windows 11."""
 
+REQUIREMENTS_TAIL = """
 Every binary in a bundle is checked against the minimum version for its
 platform before the installer is written, so a build that would need a newer
 system than the one listed above fails instead of shipping.
 """
 
+
+def _macos_requirement(architectures: set[str]) -> str:
+    """Describe the macOS versions the published installers need.
+
+    The line only names the architectures that are really published. A
+    reader who sees "on Apple Silicon" next to a release that carries no
+    Apple Silicon installer would wait for a download that never comes.
+    """
+    if not architectures:
+        return (
+            "  macOS     10.15 (Catalina) or newer on Intel, 11.0 (Big Sur) or\n"
+            "            newer on Apple Silicon. No macOS installer is published\n"
+            "            in this release; see the note above."
+        )
+    if "universal2" in architectures:
+        return (
+            "  macOS     10.15 (Catalina) or newer on Intel, 11.0 (Big Sur) or\n"
+            "            newer on Apple Silicon. The universal2 installer carries\n"
+            "            both."
+        )
+    parts = []
+    if "arm64" in architectures:
+        parts.append("11.0 (Big Sur) or newer on Apple Silicon")
+    if "x86_64" in architectures:
+        parts.append("10.15 (Catalina) or newer on Intel")
+    line = "  macOS     " + ", ".join(parts) + "."
+    missing = []
+    if "arm64" not in architectures:
+        missing.append("Apple Silicon")
+    if "x86_64" not in architectures:
+        missing.append("Intel")
+    if missing:
+        line += (
+            f"\n            No {' or '.join(missing)} installer is published in "
+            "this release."
+        )
+    # The line is wrapped so that the notes stay inside eighty columns.
+    if len(line) > 79 and "\n" not in line:
+        head, _, tail = line.partition(", ")
+        line = head + ",\n            " + tail
+    return line
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -236,6 +276,7 @@ def build_release_notes(dist: Path, version: str) -> str:
     present = False
     macos_expected = False
     macos_available = False
+    macos_architectures: set[str] = set()
     for title, names, install, detail in PLATFORMS:
         # The file names and the install commands carry the version, which is
         # filled in here so that a version bump does not have to be copied
@@ -252,6 +293,12 @@ def build_release_notes(dist: Path, version: str) -> str:
         present = True
         if is_macos:
             macos_available = True
+            if "arm64" in title:
+                macos_architectures.add("arm64")
+            if "x86_64" in title:
+                macos_architectures.add("x86_64")
+            if "universal2" in title:
+                macos_architectures.add("universal2")
         lines.append(title)
         for name in available:
             size = (dist / name).stat().st_size
@@ -289,7 +336,9 @@ def build_release_notes(dist: Path, version: str) -> str:
     lines.append("  sha256sum -c SHA256SUMS")
     lines.append("")
 
-    lines.append(REQUIREMENTS_SECTION)
+    lines.append(REQUIREMENTS_HEAD)
+    lines.append(_macos_requirement(macos_architectures))
+    lines.append(REQUIREMENTS_TAIL)
 
     lines.append(LICENCE_SECTION)
 

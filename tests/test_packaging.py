@@ -915,6 +915,46 @@ def test_release_notes_describe_every_platform(tmp_path):
         assert expected in notes
 
 
+def test_release_notes_name_only_the_published_macos_architectures(tmp_path):
+    """The requirements block must not advertise a download that is absent.
+
+    A release that carries only the Intel installer must not say that
+    Apple Silicon is supported: a reader would look for an arm64 download
+    that is not there.
+    """
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "pdfstudio_0.1.0_x64.dmg").write_bytes(b"dmg")
+    (dist / "pdfstudio_0.1.0_x64.pkg").write_bytes(b"pkg")
+
+    notes = write_release_notes.build_release_notes(dist, "0.1.0")
+
+    assert "10.15 (Catalina) or newer on Intel" in notes
+    assert "No Apple Silicon installer is published in this release." in notes
+    assert "on Apple Silicon" not in notes
+
+
+def test_release_notes_name_both_macos_architectures_when_both_are_published(
+    tmp_path,
+):
+    """Both architectures are named when both installers are published."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for name in (
+        "pdfstudio_0.1.0_x64.dmg",
+        "pdfstudio_0.1.0_x64.pkg",
+        "pdfstudio_0.1.0_arm64.dmg",
+        "pdfstudio_0.1.0_arm64.pkg",
+    ):
+        (dist / name).write_bytes(b"payload")
+
+    notes = write_release_notes.build_release_notes(dist, "0.1.0")
+
+    assert "11.0 (Big Sur) or newer on Apple Silicon" in notes
+    assert "10.15 (Catalina) or newer on Intel" in notes
+    assert "installer is published in this release" not in notes
+
+
 def test_release_notes_state_that_nothing_must_be_installed(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()
