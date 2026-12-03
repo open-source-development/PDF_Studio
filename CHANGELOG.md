@@ -69,6 +69,11 @@ checks that keep it that way.
 
 - The release pipeline takes the tag from a workflow input, so the installers
   for an existing release can be rebuilt without moving a tag.
+- A broken release can now be withdrawn by the pipeline itself. The releases
+  to retire are listed in `.github/retire-releases.txt`, and the workflow
+  deletes them and their assets with its own token once the corrected release
+  exists. The git tag of a retired release is kept, and the release of the
+  current run is never retired by its own run.
 
 ## [0.1.0] — 2026-11-29
 
