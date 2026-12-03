@@ -1,0 +1,16 @@
+# Releases to retire when a newer release has been published.
+#
+# One release tag per line. Blank lines and everything behind a '#' are
+# ignored. The workflow deletes the named releases, and their assets, with
+# its own token once the release of the current run exists. The git tag is
+# kept, so the commit it points at stays reachable.
+#
+# Nothing is deleted unless it is named here or in the "supersede" input of
+# a manual run.
+#
+# v0.1.0 carried a Homebrew library that required macOS 15, so its Apple
+# Silicon installer refused to start on Big Sur through Sonoma even though
+# the download table promised macOS 11.0. v0.1.1 replaces it with a bundle
+# that keeps to the promised floor. The entry stays here so that a later run
+# does not try to publish the broken release again.
+v0.1.0

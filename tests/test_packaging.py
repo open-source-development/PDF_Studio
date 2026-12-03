@@ -2248,7 +2248,7 @@ def test_the_universal2_merge_does_not_wait_for_an_apple_silicon_runner():
     assert job["runs-on"] == "macos-15-intel"
 
 
-def test_the_superseded_release_is_retired_only_on_request():
+def test_the_superseded_release_is_retired():
     """The workflow must be able to retire a superseded release.
 
     The published v0.1.0 installers contain a library that requires macOS
@@ -2256,9 +2256,11 @@ def test_the_superseded_release_is_retired_only_on_request():
     older. The release and its assets have to go once the corrected
     release exists.
 
-    The retirement must be an explicit act: the job may only run on a
-    manual run that names the release to retire. A tag push carries no
-    such input, and an empty input must never delete anything.
+    Which releases are retired is an explicit, recorded decision. The list
+    lives in ``.github/retire-releases.txt``, so a tag push can retire a
+    broken release with the workflow's own token and without a personal
+    access token; a manual run can name one more through the "supersede"
+    input. A release that is named nowhere is never touched.
     """
     workflow = _workflow()
     jobs = workflow["jobs"]
@@ -2267,12 +2269,11 @@ def test_the_superseded_release_is_retired_only_on_request():
     )
     job = jobs["retire-release"]
 
+    # The retirement may only happen once the release of this run exists.
+    assert "release" in job["needs"]
     condition = job.get("if", "")
-    assert "github.event_name == 'workflow_dispatch'" in condition, (
-        "the retirement must only happen on a manual run"
-    )
-    assert "inputs.supersede != ''" in condition, (
-        "the retirement must only happen when a release is named"
+    assert "needs.release.result == 'success'" in condition, (
+        "the retirement must only happen after the release was published"
     )
     assert job.get("permissions", {}).get("contents") == "write"
 
@@ -2283,6 +2284,48 @@ def test_the_superseded_release_is_retired_only_on_request():
     assert "--cleanup-tag" not in script, (
         "the tag of the retired release must not be deleted"
     )
+    # The list is read from the repository, so the retirement does not need a
+    # personal access token: the workflow token can delete a release.
+    assert ".github/retire-releases.txt" in script
+    assert "SUPERSEDE" in script
+
+
+def test_the_retirement_never_deletes_the_release_of_the_current_run():
+    """The release a run publishes has to survive its own run.
+
+    The list of retired releases and the "supersede" input are both under
+    the control of whoever prepares the run, and a mistake in either of them
+    must not be able to take down the release that was just published.
+    """
+    job = _workflow()["jobs"]["retire-release"]
+    script = "".join(step.get("run", "") for step in job["steps"])
+    assert "$RELEASE_TAG" in script, (
+        "the retirement must compare against the release of the current run"
+    )
+
+
+def test_the_retirement_list_names_the_broken_release():
+    """The broken v0.1.0 release has to be listed for retirement.
+
+    The list is the recorded decision that the release with the broken
+    Apple Silicon installer is withdrawn, and it is what makes the
+    retirement happen on a tag push.
+    """
+    path = ROOT / ".github" / "retire-releases.txt"
+    assert path.is_file(), (
+        "the workflow needs a list of the releases to retire"
+    )
+    tags = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            tags.append(line)
+    assert "v0.1.0" in tags, (
+        "the release whose Apple Silicon installer needs macOS 15 has to be "
+        "listed for retirement"
+    )
+    for tag in tags:
+        assert tag.startswith("v"), f"{tag} does not look like a release tag"
 
 
 def test_the_workflow_offers_a_supersede_input():

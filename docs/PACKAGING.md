@@ -736,10 +736,23 @@ commit the installers were built from.
 The second input retires a superseded release. The `retire-release` job
 deletes that release and its assets once the new one has been published, and
 leaves the tag in place so the commit it points at stays reachable. The job
-only runs on a manual run that names a release: a tag push carries no such
-input, and an empty input never deletes anything. It needs no personal access
-token of its own — the workflow token already has write access to the
+only runs when the release it publishes has succeeded: a tag push carries no
+such input, and an empty input never deletes anything. It needs no personal
+access token of its own — the workflow token already has write access to the
 releases.
+
+A release can also be retired by a tag push, without a personal access token
+at all. The releases to withdraw are listed in `.github/retire-releases.txt`,
+one tag per line, with `#` starting a comment. The file is the recorded
+decision to withdraw a release, so it is read by the `retire-release` job on
+every run: once the release of the current run exists, the named releases and
+their assets are deleted. The tag of a retired release is kept, and the
+release of the current run is never retired by its own run, so a mistake in
+the list cannot take down the release that was just published.
+
+The list is where the broken v0.1.0 release is named: its Apple Silicon
+installer required macOS 15 and did not start on the systems the download
+table promised, and v0.1.1 replaces it.
 
 ### The screenshots in the README
 

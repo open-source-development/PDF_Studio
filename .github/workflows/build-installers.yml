@@ -747,14 +747,14 @@ jobs:
     # The tag itself is kept: it is part of the history, and the commit it
     # points at stays reachable.
     #
-    # The job only runs on a manual run that names the release to retire.
-    # On a tag push the input is empty, and the job does nothing.
+    # Which releases are retired is an explicit, recorded decision. The list
+    # lives in .github/retire-releases.txt, so a tag push can retire a broken
+    # release with the workflow's own token and without a personal access
+    # token; a manual run can name one more through the "supersede" input. A
+    # release that is named nowhere is never touched, and the release of the
+    # current run is never retired by its own run.
     needs: [release]
-    if: >-
-      ${{ always()
-          && needs.release.result == 'success'
-          && github.event_name == 'workflow_dispatch'
-          && inputs.supersede != '' }}
+    if: ${{ always() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Deleting a release writes to the repository.
@@ -762,27 +762,62 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Delete the superseded release
+      - name: Delete the superseded releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          SUPERSEDE: ${{ inputs.supersede || '' }}
         run: |
           set -euo pipefail
-          superseded="${{ inputs.supersede }}"
-          if [[ -z "$superseded" ]]; then
+          # The releases to retire are listed in .github/retire-releases.txt.
+          # A manual run can name one more through the "supersede" input.
+          tags=()
+          count=0
+          if [[ -f .github/retire-releases.txt ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line="${line%%#*}"
+              # Trim the whitespace on both ends of the line.
+              line="${line#"${line%%[![:space:]]*}"}"
+              line="${line%"${line##*[![:space:]]}"}"
+              [[ -z "$line" ]] && continue
+              tags+=("$line")
+              count=$((count + 1))
+            done < .github/retire-releases.txt
+          fi
+          if [[ -n "$SUPERSEDE" ]]; then
+            tags+=("$SUPERSEDE")
+            count=$((count + 1))
+          fi
+          if (( count == 0 )); then
             echo "No release was named for retirement."
+            echo "The releases are left unchanged."
             exit 0
           fi
-          if ! gh release view "$superseded" >/dev/null 2>&1; then
-            echo "The release $superseded does not exist."
-            echo "There is nothing to retire."
-            exit 0
-          fi
-          echo "Retiring the release $superseded"
-          # The tag is deliberately kept: only the release and its assets
-          # go away.
-          gh release delete "$superseded" --yes
-          echo "The release $superseded is retired."
+          # The expansion is guarded so that an empty list is not an unbound
+          # variable under "set -u".
+          seen=" "
+          for tag in ${tags[@]+"${tags[@]}"}; do
+            # A release that is named twice is only retired once.
+            case "$seen" in
+              *" $tag "*) continue ;;
+            esac
+            seen="$seen$tag "
+            if [[ "$tag" == "$RELEASE_TAG" ]]; then
+              echo "The release $tag is the one this run published."
+              echo "It is kept."
+              continue
+            fi
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              echo "The release $tag does not exist."
+              echo "There is nothing to retire."
+              continue
+            fi
+            echo "Retiring the release $tag"
+            # The tag is deliberately kept: only the release and its assets
+            # go away.
+            gh release delete "$tag" --yes
+            echo "The release $tag is retired."
+          done
 
   publish-macos:
     # Adds the native macOS installers to the release that was already
