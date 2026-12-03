@@ -445,8 +445,10 @@ their own machines and copy them into `build/macos/x86_64` and
 `build/macos/arm64`, then run `--arch universal2`.
 
 The GitHub Actions workflow does exactly this: `macos-15-intel` builds the
-Intel bundle, `macos-15` builds the Apple Silicon bundle, and a third job
-combines them with `lipo`.
+Intel bundle, `macos-15` or `macos-15-xlarge` builds the Apple Silicon bundle,
+and a third job on `macos-15-intel` combines them with `lipo`. The merge only
+combines the two bundles that were built elsewhere, so it needs no Apple
+Silicon machine of its own.
 
 ### Prerequisites
 
@@ -615,11 +617,32 @@ macOS `.dmg` and `.pkg` on their native GitHub Actions runners:
 | `linux-deb` | `ubuntu-24.04` (container `ubuntu:22.04`) | `pdfstudio_0.1.1_amd64.deb`, the portable archives |
 | `windows-msi` | `windows-2022` | `pdfstudio_0.1.1_x64.msi` |
 | `windows-msi-linux` | `ubuntu-24.04` | `pdfstudio_0.1.1_x64.msi` (check, not published) |
-| `macos-arm64` | `macos-15` | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` |
+| `macos-arm64` | `macos-15`, `macos-15-xlarge` | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` |
 | `macos-x64` | `macos-15-intel` | `pdfstudio_0.1.1_x64.dmg`, `.pkg` |
-| `macos-universal2` | `macos-15` | `pdfstudio_0.1.1_universal2.dmg`, `.pkg` |
+| `macos-universal2` | `macos-15-intel` | `pdfstudio_0.1.1_universal2.dmg`, `.pkg` |
 | `release` | `ubuntu-24.04` | all installers with one `SHA256SUMS` |
+| `publish-macos` | `ubuntu-24.04` | the native macOS installers, added to the published release |
 | `publish-universal2` | `ubuntu-24.04` | the universal2 installers, added to the published release |
+| `retire-release` | `ubuntu-24.04` | deletes a superseded release (manual runs only) |
+
+The Apple Silicon runners are a scarce resource, and the standard one
+(`macos-15`) is regularly cancelled after fifteen minutes with *"the job was
+not acquired by a runner of type hosted"*. The job therefore tries two labels
+in parallel — `macos-15` and `macos-15-xlarge` — and uploads to the same
+artifact names with `overwrite: true`, so whichever runner gets a machine
+provides the installers. The larger runner needs a valid payment method on the
+account; standard runners are free in a public repository, but the larger ones
+are billed.
+
+The release is not allowed to depend on the macOS jobs. GitHub skips the
+dependents of a *cancelled* job, so a cancelled Apple Silicon build would have
+taken the whole release down with it; a *failed* job is harmless, because
+`continue-on-error` makes it count as satisfied. The macOS installers are
+therefore attached afterwards by `publish-macos`, which runs whenever the
+release exists and attaches every installer it finds. The same holds for the
+universal2 merge, which runs on an Intel runner: it only combines the two
+bundles that were built elsewhere, so it does not compete for Apple Silicon
+capacity either.
 
 The `linux-deb` job runs inside an `ubuntu:22.04` container, because the
 bundle has to be frozen against glibc 2.35 to start on Ubuntu 22.04 as well
@@ -672,17 +695,21 @@ so that the downloads are described by a single list.
 
 `macos-universal2` is not a requirement of the `release` job either. Its
 `lipo` merge of two roughly 250 MB application bundles takes about an hour on
-GitHub's macOS runners, and the Apple Silicon images also have a queue, so the
-job is given 180 minutes and is allowed to fail. The `macos-arm64` and
-`macos-x64` jobs already publish macOS installers, so a failed merge must not
-stop an installable release from being published.
+GitHub's macOS runners, so the job is given 180 minutes and is allowed to
+fail. The `macos-arm64` and `macos-x64` jobs already publish macOS installers,
+so a failed merge must not stop an installable release from being published.
 
 The universal2 installers are therefore added to the release by a separate
-job, `publish-universal2`. It waits for both the `release` job and the merge,
+job, `publish-universal2`. It waits for `publish-macos` and for the merge,
 and attaches the two universal2 files to the release that was already
 published, regenerates `SHA256SUMS` and `RELEASE.txt` over the complete set of
 installers and updates the release note. When the merge did not succeed the
 job finds no universal2 file and leaves the release unchanged.
+
+The native macOS installers are added the same way, by `publish-macos`. The
+release itself is published as soon as the Linux and Windows installers are
+ready; the macOS downloads join it afterwards, because a cancelled Apple
+Silicon build must never hold the whole release hostage.
 
 Release tagging or manual dispatch uploads the artifacts. The `release` job
 publishes them as a real GitHub Release with the checksums and the generated
@@ -696,6 +723,8 @@ workflow_dispatch:
   inputs:
     tag:
       description: "Existing release tag to rebuild the installers for (e.g. v0.1.1)"
+    supersede:
+      description: "Release tag to retire once the new one is published (e.g. v0.1.0)"
 ```
 
 The input matters. A manual run starts from a branch, so without it the
@@ -703,6 +732,14 @@ release would be published under the name of the branch and the artifacts would
 be built from the branch instead of from the tag. The tag is passed to the
 release notes through `PDFSTUDIO_RELEASE_TAG`, and the notes name it as the
 commit the installers were built from.
+
+The second input retires a superseded release. The `retire-release` job
+deletes that release and its assets once the new one has been published, and
+leaves the tag in place so the commit it points at stays reachable. The job
+only runs on a manual run that names a release: a tag push carries no such
+input, and an empty input never deletes anything. It needs no personal access
+token of its own — the workflow token already has write access to the
+releases.
 
 ### The screenshots in the README
 
