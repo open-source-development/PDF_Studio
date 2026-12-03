@@ -140,6 +140,8 @@ Every release is a GitHub Release on this repository. The artifacts are:
 | macOS (Apple Silicon) | `pdfstudio_0.1.1_arm64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.1_arm64.pkg -target /` |
 | macOS (Intel) | `pdfstudio_0.1.1_x64.dmg`, `.pkg` | open `.dmg` or `installer -pkg pdfstudio_0.1.1_x64.pkg -target /` |
 
+> **Note:** The Apple Silicon `.dmg`/`.pkg` are built on GitHub's macOS runners when a runner is available. If the arm64 installer is not present on a release page, it means the build was queued and will appear when the runner fleet has capacity. The Intel macOS installer is always published.
+
 `SHA256SUMS` is published next to them; check it with
 `sha256sum -c SHA256SUMS`. `RELEASE.txt` describes the artifacts in detail.
 Each artifact is also published under a bare name (`pdfstudio.deb`,
